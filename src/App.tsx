@@ -8,6 +8,7 @@ import {
   fetchServices,
 } from './api.ts';
 import { AddServiceDialog, CommandPalette, LinkDependencyDialog } from './components/Dialogs.tsx';
+import { BlastRadius3D } from './components/BlastRadius3D';
 import { CatalogView } from './pages/CatalogView.tsx';
 import { ImpactView } from './pages/ImpactView.tsx';
 
@@ -44,6 +45,7 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [linkDefaultFromId, setLinkDefaultFromId] = useState<string | undefined>(undefined);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [show3DView, setShow3DView] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -159,6 +161,15 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setShow3DView((v) => !v)}
+              className={`whitespace-nowrap shrink-0 hover:underline underline-offset-4 ${
+                show3DView ? 'text-amber-700 underline' : 'text-gray-500 hover:text-gray-900'
+              }`}
+            >
+              {show3DView ? 'Exit 3D' : '3D View'}
+            </button>
+            <button
+              type="button"
               onClick={() => setPaletteOpen(true)}
               className="text-gray-500 hover:text-gray-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0"
             >
@@ -217,7 +228,18 @@ export default function App() {
           </div>
         )}
 
-        {selectedServiceId ? (
+        {show3DView && selectedServiceId ? (
+          <BlastRadius3D
+            key={selectedServiceId}
+            services={services}
+            dependencies={[]}
+            selectedServiceId={selectedServiceId}
+            onSelect={(id) => navigate(`/services/${id}`)}
+            onBlast={(id: string) => {}}
+            onHeal={(id: string) => {}}
+            onClose={() => setShow3DView(false)}
+          />
+        ) : selectedServiceId ? (
           <ImpactView
             key={selectedServiceId}
             serviceId={selectedServiceId}

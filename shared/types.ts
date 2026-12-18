@@ -1,4 +1,4 @@
-export type ServiceTier = 'critical' | 'standard' | 'internal';
+export type ServiceTier = 'critical' | 'standard' | 'internal' | 'Gateway';
 export type DependencyType = 'http' | 'queue' | 'db' | 'env';
 export type DependencyCriticality = 'hard' | 'soft';
 export type RiskLevel = 'low' | 'medium' | 'high';
