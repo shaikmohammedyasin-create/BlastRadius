@@ -1,0 +1,29 @@
+# Render Blueprint — BlastRadius backend (API only; frontend is hosted on Vercel)
+#
+# Create the service when your API key + MongoDB are ready:
+#   1. Render dashboard: New > Blueprint > pick this repo (it auto-detects render.yaml)
+#      OR via CLI:  render init (in this repo) + render deploys create
+#
+# Env vars the service needs at runtime:
+#   MONGODB_URI   - Atlas connection string (free M0 cluster is enough)
+#   CLIENT_ORIGIN - the Vercel frontend URL (e.g. https://blastradius.vercel.app)
+#                   -> the API CORS allowlist depends on it
+#   APP_URL       - https://blastradius-api.onrender.com (pre-filled below)
+#
+# Note: the free plan sleeps after 15 min idle; first request after a sleep
+# takes ~30-60 s to cold-start. Use a paid plan if you need it always-on.
+
+services:
+  - type: web
+    name: blastradius-api
+    runtime: node
+    plan: free
+    buildCommand: npm install --no-audit --no-fund
+    startCommand: npm start
+    autoDeploy: true
+    healthCheckPath: /api/health
+    envVars:
+      - key: MONGODB_URI
+      - key: CLIENT_ORIGIN
+      - key: APP_URL
+        value: https://blastradius-api.onrender.com
