@@ -3,8 +3,10 @@ import { AlertCircle, Plus, RefreshCw, X } from 'lucide-react';
 import {
   ApiError,
   type CatalogSummary,
+  type DependencyRecord,
   type ServiceRecord,
   type ServiceTier,
+  fetchDependencies,
   fetchServices,
 } from './api.ts';
 import { AddServiceDialog, CommandPalette, LinkDependencyDialog } from './components/Dialogs.tsx';
@@ -35,6 +37,7 @@ export default function App() {
 
   const [services, setServices] = useState<ServiceRecord[]>([]);
   const [allServices, setAllServices] = useState<ServiceRecord[]>([]);
+  const [dependencies, setDependencies] = useState<DependencyRecord[]>([]);
   const [summary, setSummary] = useState<CatalogSummary>(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiError | null>(null);
@@ -73,6 +76,9 @@ export default function App() {
     const controller = new AbortController();
     fetchServices({}, controller.signal)
       .then((data) => setAllServices(data.services))
+      .catch(() => {});
+    fetchDependencies(controller.signal)
+      .then((data) => setDependencies(data.dependencies))
       .catch(() => {});
     return () => controller.abort();
   }, [reloadToken]);
@@ -118,7 +124,10 @@ export default function App() {
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-12 flex items-center justify-between gap-8">
           <button
             type="button"
-            onClick={() => navigate('/')}
+            onClick={() => {
+              setShow3DView(false);
+              navigate('/');
+            }}
             className="text-sm font-bold tracking-tight text-gray-900 hover:opacity-75 whitespace-nowrap shrink-0"
           >
             BlastRadius
@@ -129,6 +138,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setMissingRunbook(false);
+                setShow3DView(false);
                 navigate('/');
               }}
               className={`whitespace-nowrap shrink-0 hover:underline underline-offset-4 ${
@@ -141,6 +151,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setMissingRunbook(true);
+                setShow3DView(false);
                 navigate('/');
               }}
               className={`whitespace-nowrap shrink-0 hover:underline underline-offset-4 ${
@@ -228,17 +239,22 @@ export default function App() {
           </div>
         )}
 
-        {show3DView && selectedServiceId ? (
-          <BlastRadius3D
-            key={selectedServiceId}
-            services={services}
-            dependencies={[]}
-            selectedServiceId={selectedServiceId}
-            onSelect={(id) => navigate(`/services/${id}`)}
-            onBlast={(id: string) => {}}
-            onHeal={(id: string) => {}}
-            onClose={() => setShow3DView(false)}
-          />
+        {show3DView ? (
+          <section
+            aria-label="3D blast radius view"
+            className="mt-4 w-full h-[72vh] min-h-[560px]"
+          >
+            <BlastRadius3D
+              key={selectedServiceId ?? 'catalog'}
+              services={allServices.length > 0 ? allServices : services}
+              dependencies={dependencies}
+              selectedServiceId={selectedServiceId ?? undefined}
+              onSelect={(id) => navigate(`/services/${id}`)}
+              onBlast={() => {}}
+              onHeal={() => {}}
+              onClose={() => setShow3DView(false)}
+            />
+          </section>
         ) : selectedServiceId ? (
           <ImpactView
             key={selectedServiceId}

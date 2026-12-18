@@ -57,6 +57,9 @@ flowchart LR
     ├── seed.ts                 # Idempotent MongoDB seeder
     ├── validation.ts           # Strict Zod schemas, ObjectId guard & error handler
     └── tests/                  # Jest unit & Supertest integration tests (.test.ts)
+├── api/
+│   └── index.ts                # Vercel serverless wrapper for the Express app
+└── vercel.json                 # Build, SPA fallback, /api/* -> serverless function
 ```
 
 ## Setup & Installation
@@ -80,19 +83,24 @@ All variables live in `.env` at the repo root (`.env` is git-ignored; `.env.exam
 | `CLIENT_ORIGIN` | Yes (prod) | — | Allowed CORS origin. Set to your production Vercel domain; `*` is never used. |
 | `APP_URL` | No | — | Fallback allowed CORS origin / app URL. |
 | `NODE_ENV` | No | `development` | `production` enables hardened error responses (no stack traces). |
-| `VITE_API_URL` | No (prod: yes) | `''` (relative) | Absolute backend root baked into the frontend build. Leave empty for local dev (Vite proxies `/api` → `PORT`). For Vercel, set to your hosted backend URL at build time. |
+| `VITE_API_URL` | No | `''` (relative) | Absolute backend root baked into the frontend build. Leave empty for local dev (Vite proxies `/api` → `PORT`) and for the same-origin Vercel serverless deployment. Set it only when the Express backend is hosted separately (for example Render/Railway/Fly). |
 | `DISABLE_HMR` | No | — | `true` skips Vite HMR/watch. Without `MONGODB_URI` it still refuses to boot in production. |
 
-## Deployment (Vercel + hosted backend)
-`vercel.json` configures the frontend half: build with `bun run build`, serve from `dist/`, SPA fallback rewrites `/(.*)` → `/index.html` (except `/api/*`), and Vercel handles routing.
+## Deployment (Vercel full-stack + MongoDB Atlas)
+The live deployment hosts both halves on Vercel: the Vite frontend is built to `dist/`, and `api/index.ts` runs the existing Express app (`server/app.ts`) as a single Node.js serverless function that connects to MongoDB Atlas on demand.
 
-1. **Backend host** — deploy `server.ts` to Render/Railway/Fly.
-   - Build/run command: `bun install && bun run build && NODE_ENV=production bun start` (or `tsx server.ts` with `DISABLE_HMR=true`).
-   - Env vars: `MONGODB_URI` (Atlas connection string), `CLIENT_ORIGIN=https://<your-vercel-domain>`, `NODE_ENV=production`.
-2. **Vercel (frontend)** — import the same repo; Vercel detects the Vite build via `vercel.json`.
-   - Set build-time env var `VITE_API_URL=https://<your-backend-domain>` so the bundle calls the backend directly (CORS from `CLIENT_ORIGIN` is already allowlisted).
-   - The `/api/(.*)` rewrite in `vercel.json` is a passthrough safety net; with `VITE_API_URL` set, API calls never traverse Vercel.
-3. **Verification** — `GET https://<backend>/api/health` → `200 {"ok":true,"mongo":true}`; open the Vercel URL, the catalog loads, and `javascript:` runbook URLs are rejected with `400` in the browser devtools tab.
+- `vercel.json` builds with `bun run build`, serves `dist/`, rewrites `/api/(.*)` → `/api` (the serverless function, preserving the original path for Express), and falls back all other routes to `/index.html` for SPA routing.
+- Vercel Production env vars: `MONGODB_URI` (Atlas connection string), `CLIENT_ORIGIN=https://<your-vercel-domain>`, `APP_URL=https://<your-vercel-domain>`. `VITE_API_URL` stays unset so the frontend calls same-origin `/api/*`.
+- MongoDB Atlas **Network Access** must allow Vercel's egress IPs. Vercel Hobby functions use dynamic egress IPs, so add `0.0.0.0/0` (Allow Access from Anywhere) and protect the cluster with a strong, least-privilege database user; use Vercel Static IPs / Secure Compute or Atlas PrivateLink if you need a narrow allowlist.
+- Seed Atlas once with `bun server/seed.ts` (or `npm run seed`).
+
+**Alternative split deployment:** host `server.ts` on Render/Railway/Fly with `MONGODB_URI`, `CLIENT_ORIGIN=https://<vercel-domain>`, `NODE_ENV=production`, then set `VITE_API_URL=https://<backend-domain>` on Vercel at build time. That path is not required for the live deployment.
+
+**Verification**
+- `GET https://blastradius-coral.vercel.app/api/health` → `200 {"status":"ok","database":"connected",...}`
+- `GET /api/services` → `200` with the seeded catalog and `summary`
+- `GET /api/services/:id/impact` → `200` with BFS affected services, risk score, and hop breakdown
+- `OPTIONS /api/services` from the production origin → `204` with `Access-Control-Allow-Origin: https://blastradius-coral.vercel.app`
 
 ## Run, Seed & Test Commands
 ```bash
@@ -130,10 +138,10 @@ CodeZero (`frigga.code0`) was used inside VS Code to index the repository, verif
 - **No Authentication / RBAC:** Intentionally omitted for a focused single-team internal registry.
 - **No Canvas Graph Library:** Renders blast-radius results as ranked hop-depth cards for deterministic readability rather than a D3/ReactFlow canvas.
 - **Manual Dependency Registration:** Services/edges are registered via UI/API rather than auto-discovered from OpenTelemetry or Kubernetes manifests.
-- **Render free-tier cold start:** Free tier puts the service to sleep after ~15 min of inactivity; cold starts take ~30–60s before the first request completes (documented in DEPLOY-NEXT-STEPS.md L58).
+- **Serverless cold start & Atlas allowlist:** Vercel functions scale to zero, so the first request after idle reconnects to Atlas (typically 1–5s); the serverless connection helper retries on the next request if a connection attempt fails. Vercel Hobby egress IPs are dynamic, so Atlas Network Access needs `0.0.0.0/0` unless you upgrade to static egress IPs / PrivateLink.
 ## Live Links
 
-- **Vercel:** https://blastradius-coral.vercel.app
-- **Render API Health (FILL):** https://blastradius-api.onrender.com/api/health
+- **App (Vercel full-stack):** https://blastradius-coral.vercel.app
+- **API Health:** https://blastradius-coral.vercel.app/api/health
 
-_ Live links verified as of audit completion. Render /api/health placeholder pending Render dashboard deploy and Atlas 0.0.0.0/0 network access._
+_Verified: `/api/health` returns `200 {"status":"ok","database":"connected",...}`, `/api/services` returns the seeded catalog, `/api/services/:id/impact` returns BFS results, and the production origin passes CORS preflight._

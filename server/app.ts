@@ -316,6 +316,15 @@ export function createApp({
     }
   });
 
+  app.get('/api/dependencies', async (_req, res, next) => {
+    try {
+      const dependencies = await Dependency.find().sort({ createdAt: 1 }).lean();
+      return res.status(200).json({ dependencies });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   app.post('/api/dependencies', async (req, res, next) => {
     try {
       const parsed = createDependencySchema.safeParse(req.body);

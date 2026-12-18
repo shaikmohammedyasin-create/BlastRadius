@@ -108,6 +108,7 @@ export function BlastRadius3D({
   }));
 
   const [shockwaves, setShockwaves] = useState<Shockwave[]>([]);
+  const [webglError, setWebglError] = useState<string | null>(null);
 
   // Nodes are derived from the services prop (single source of truth).
   const nodeDefs = useMemo(
@@ -132,10 +133,20 @@ export function BlastRadius3D({
   useEffect(() => {
     if (nodeDefs.length === 0 || !domRef.current) return;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     const container = domRef.current;
-    renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
-    renderer.setPixelRatio(window.devicePixelRatio);
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    } catch {
+      setWebglError('WebGL is not available in this browser or device.');
+      return;
+    }
+    setWebglError(null);
+
+    const width = container.clientWidth || container.parentElement?.clientWidth || 800;
+    const height = container.clientHeight || container.parentElement?.clientHeight || 600;
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true;
 
     container.appendChild(renderer.domElement);
@@ -143,7 +154,7 @@ export function BlastRadius3D({
     const scene = new THREE.Scene();
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 1000);
     camera.position.set(0, 2, 8);
     cameraRef.current = camera;
 
@@ -271,6 +282,38 @@ export function BlastRadius3D({
       });
     });
 
+    // Deterministic layout positions per layout mode and tier level.
+    const levelCounts = new Map<number, number>();
+    nodeObjectsMap.forEach((no) => {
+      levelCounts.set(no.level, (levelCounts.get(no.level) ?? 0) + 1);
+    });
+    const levelSeen = new Map<number, number>();
+    let nodeIndex = 0;
+    nodeObjectsMap.forEach((no) => {
+      const idx = nodeIndex++;
+      const seen = levelSeen.get(no.level) ?? 0;
+      const levelTotal = levelCounts.get(no.level) ?? 1;
+      levelSeen.set(no.level, seen + 1);
+      const angle = (seen / levelTotal) * Math.PI * 2 + no.level * 0.7;
+      const pos = new THREE.Vector3();
+      if (state.layout === 'layered') {
+        const radius = 3.5 + no.level * 1.6;
+        pos.set(Math.cos(angle) * radius, 2.4 - no.level * 1.6, Math.sin(angle) * radius);
+      } else if (state.layout === 'radial') {
+        const radius = 2.5 + no.level * 2.5;
+        pos.set(Math.cos(angle) * radius, 1.2, Math.sin(angle) * radius);
+      } else {
+        const radius = 4.2 + no.level * 1.5;
+        pos.set(
+          Math.cos(angle) * radius,
+          1.6 + Math.sin((idx / Math.max(nodeObjectsMap.size, 1)) * Math.PI * 2) * 1.1,
+          Math.sin(angle) * radius
+        );
+      }
+      no.group.position.copy(pos);
+      no.targetPos.copy(pos);
+    });
+
     // --- Edge creation ---
     const edgeObjectsMap = new Map<string, EdgeObject>();
 
@@ -290,8 +333,9 @@ export function BlastRadius3D({
         toNode.group.position,
       ], true);
 
-      // Line geometry - will be updated in animate
+      // Line geometry - 65 points along the curve, updated in animate
       const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(65 * 3), 3));
       const lineMat = new THREE.LineBasicMaterial({ color: 0x64748b, opacity: 0.5, transparent: true });
       const line = new THREE.Line(lineGeo, lineMat);
       world.add(line);
@@ -379,7 +423,6 @@ export function BlastRadius3D({
     nodeObjectsMap.forEach((no) => {
       const hop = impactMap.get(no.id) ?? -1;
       no.group.userData.impactHop = hop;
-      if (onSelect) onSelect(no.id);
     });
 
     // --- Orbit controls (manual, no auto-dispose) ---
@@ -398,11 +441,16 @@ export function BlastRadius3D({
 
     // --- Event listeners ---
     const resizeHandler = () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
+      const w = container.clientWidth || container.parentElement?.clientWidth || width;
+      const h = container.clientHeight || container.parentElement?.clientHeight || height;
+      camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setSize(w, h);
     };
     window.addEventListener('resize', resizeHandler);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resizeHandler) : null;
+    resizeObserver?.observe(container);
 
     // Mouse / touch interaction
     let isMouseDown = false;
@@ -681,12 +729,9 @@ export function BlastRadius3D({
       if (animateRef.current) {
         cancelAnimationFrame(animateRef.current);
       }
+      resizeObserver?.disconnect();
       window.removeEventListener('resize', resizeHandler);
       window.removeEventListener('keydown', keydownHandler);
-      renderer.domElement.removeEventListener('mousedown', (e) => {});
-      renderer.domElement.removeEventListener('mouseup', (e) => {});
-      renderer.domElement.removeEventListener('mousemove', (e) => {});
-      renderer.domElement.removeEventListener('click', (e) => {});
       // Remove label elements
       nodeObjectsMap.forEach(no => {
         if (no.labelEl && no.labelEl.parentNode) {
@@ -750,8 +795,20 @@ export function BlastRadius3D({
 
   // --- Render the canvas container; Three.js mounts into domRef ---
   return (
-    <div className="relative w-full h-[calc(100vh-4rem)] min-h-[520px] rounded border border-gray-200 overflow-hidden bg-slate-950">
-      <div ref={domRef} className="absolute inset-0" />
+    <div className="relative w-full h-full min-h-[520px] rounded border border-gray-200 overflow-hidden bg-slate-950">
+      {webglError ? (
+        <div
+          role="alert"
+          className="absolute inset-0 flex items-center justify-center p-6 text-center"
+        >
+          <div>
+            <p className="text-sm font-semibold text-slate-100">3D view unavailable</p>
+            <p className="mt-1 text-xs text-slate-400">{webglError}</p>
+          </div>
+        </div>
+      ) : (
+        <div ref={domRef} className="absolute inset-0" />
+      )}
       {onClose && (
         <button
           type="button"

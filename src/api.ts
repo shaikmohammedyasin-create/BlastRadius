@@ -5,6 +5,7 @@ import type {
   ChangeCheckRecord,
   ChangeCheckStatus,
   DependencyCriticality,
+  DependencyRecord,
   DependencyType,
   ImpactReport,
   ServiceRecord,
@@ -18,6 +19,7 @@ export type {
   ChangeCheckRecord,
   ChangeCheckStatus,
   DependencyCriticality,
+  DependencyRecord,
   DependencyType,
   ImpactReport,
   RiskBreakdown,
@@ -141,6 +143,12 @@ export function createDependency(
 
 export function deleteDependency(id: string): Promise<{ deletedId: string }> {
   return request(`/api/dependencies/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function fetchDependencies(
+  signal?: AbortSignal
+): Promise<{ dependencies: DependencyRecord[] }> {
+  return request('/api/dependencies', { signal });
 }
 
 export interface CreateChangeCheckPayload {

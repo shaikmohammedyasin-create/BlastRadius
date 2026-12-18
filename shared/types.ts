@@ -62,6 +62,16 @@ export interface UpstreamDependencyItem {
   criticality: DependencyCriticality;
 }
 
+export interface DependencyRecord {
+  _id: string;
+  fromServiceId: string;
+  toServiceId: string;
+  type: DependencyType;
+  criticality: DependencyCriticality;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface ChangeCheckRecord {
   _id: string;
   serviceId: string;
