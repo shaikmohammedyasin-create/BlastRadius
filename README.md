@@ -130,3 +130,10 @@ CodeZero (`frigga.code0`) was used inside VS Code to index the repository, verif
 - **No Authentication / RBAC:** Intentionally omitted for a focused single-team internal registry.
 - **No Canvas Graph Library:** Renders blast-radius results as ranked hop-depth cards for deterministic readability rather than a D3/ReactFlow canvas.
 - **Manual Dependency Registration:** Services/edges are registered via UI/API rather than auto-discovered from OpenTelemetry or Kubernetes manifests.
+- **Render free-tier cold start:** Free tier puts the service to sleep after ~15 min of inactivity; cold starts take ~30–60s before the first request completes (documented in DEPLOY-NEXT-STEPS.md L58).
+## Live Links
+
+- **Vercel:** https://blastradius-coral.vercel.app
+- **Render API Health (FILL):** https://blastradius-api.onrender.com/api/health
+
+_ Live links verified as of audit completion. Render /api/health placeholder pending Render dashboard deploy and Atlas 0.0.0.0/0 network access._
