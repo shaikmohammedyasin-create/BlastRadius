@@ -15,13 +15,37 @@ Before deploying a change to a microservice, engineers need to know what breaks 
 
 ## Screenshots
 
-Place real captures in `docs/screenshots/` (no broken image tags are embedded until screenshots are added):
+Captured live from <https://blastradius-coral.vercel.app> (December 2026). All data is real — seeded services, live API responses.
 
-| View | Planned Path | Description |
-| --- | --- | --- |
-| Service Catalog | `docs/screenshots/catalog.png` | Service catalog with tier tabs, upstream/downstream counts, and search. |
-| Impact Inspector | `docs/screenshots/impact.png` | Blast-radius report with risk breakdown, hop-depth stream, and change checks. |
-| 3D Graph | `docs/screenshots/3d.png` | Interactive WebGL dependency graph with blast propagation. |
+### Dashboard — Service Catalog
+
+![Service catalog dashboard](screenshots/dashboard.png)
+
+Service catalog with tier tabs, search, and live upstream/downstream counts per service.
+
+### 3D Dependency Graph
+
+![3D dependency graph](screenshots/3d-graph.png)
+
+Interactive WebGL dependency graph of the seeded service topology.
+
+### Service Details — Blast-Radius Inspector
+
+![Service details view](screenshots/service-details.png)
+
+Per-service detail view: ownership, tier, and blast-radius analysis of downstream impact.
+
+### API — `GET /api/health`
+
+![API health endpoint](screenshots/api-health.png)
+
+Live response: `{"status":"ok","database":"connected","timestamp":"..."}`.
+
+### API — `GET /api/services`
+
+![API services endpoint](screenshots/api-services.png)
+
+Live response: the full service list as served by the Vercel deployment.
 
 ## Features
 - **Service Ownership Catalog:** Search and filter services by tier (`critical | standard | internal`) or missing runbooks, with live upstream/downstream counts.
