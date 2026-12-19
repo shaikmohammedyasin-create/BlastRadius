@@ -494,7 +494,7 @@ export function LinkDependencyDialog({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <span className="block font-medium text-gray-700 mb-1">Type</span>
                 <div className="grid grid-cols-4 border border-gray-200 rounded overflow-hidden font-mono uppercase">
