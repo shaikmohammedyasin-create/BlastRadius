@@ -11,6 +11,7 @@ Before deploying a change to a microservice, engineers need to know what breaks 
 | **Live App** | <https://blastradius-coral.vercel.app> |
 | **API Health** | <https://blastradius-coral.vercel.app/api/health> |
 | **Public Repo** | <https://github.com/shaikmohammedyasin-create/BlastRadius> |
+| **Deploy Notes** | The live Vercel deployment hosts the full stack (frontend + serverless API; `MONGODB_URI` already set — verified at `/api/health`). The optional self-hosted backend blueprint is `render.yaml` — documented in `DEPLOY-NEXT-STEPS.md`; no deployment or env changes are automated from the repo |
 
 ## Screenshots
 
@@ -36,7 +37,7 @@ Place real captures in `docs/screenshots/` (no broken image tags are embedded un
 | Database | MongoDB + Mongoose ODM |
 | Backend | Node.js (ESM) + Express.js + Zod + Helmet |
 | Frontend | React 19 + Vite + TypeScript + Tailwind CSS + `lucide-react` |
-| Testing | Jest + Supertest + `mongodb-memory-server` |
+| Testing | Jest + Supertest + `mongodb-memory-server` (test-only in-memory DB; production uses real MongoDB) |
 
 ## Architecture
 `server.ts` is the single backend entrypoint for both development and production, mounting the Express `/api/*` app (`server/app.ts`) alongside the Vite React app (`src/`).
@@ -107,7 +108,7 @@ npm run seed
 # 2. Start full-stack dev server (http://localhost:3000)
 npm run dev
 
-# 3. Run 12 automated unit + integration tests
+# 3. Run 17 automated unit, integration & source-contract tests
 npm test
 
 # 4. Production frontend build & TypeScript check
@@ -115,8 +116,10 @@ npm run build
 npm run lint
 ```
 
+> **Windows (PowerShell) note:** the `start`, `clean`, and `test` scripts embed Linux-style syntax (`NODE_ENV=production …`, `rm -rf …`, `NODE_OPTIONS=…`) that PowerShell/cmd do not expand. On Windows, run the equivalents directly: `npx tsx server.ts`, `Remove-Item -Recurse -Force dist`, and `$env:NODE_OPTIONS='--experimental-vm-modules'; npx jest --runInBand --detectOpenHandles`.
+
 ## Testing & Verification
-- **Automated Suite (`npm test`):** Runs unit and integration tests using Jest, Supertest, and `mongodb-memory-server` covering BFS blast-radius traversal, DFS cycle detection (`409 Conflict`), Zod validation, and MongoDB persistence.
+- **Automated Suite (`npm test`):** Runs 17 unit, integration, and source-contract tests using Jest, Supertest, and `mongodb-memory-server` — the in-memory database is used exclusively by the test suites; the `server.ts` entrypoint and production paths always connect to real MongoDB only (fail-fast exit `1` without `MONGODB_URI`). Covers BFS blast-radius traversal, DFS cycle detection (`409 Conflict`), Zod validation, MongoDB persistence, and the no-fabricated-data / no-in-memory-fallback source contracts.
 - **Live E2E Smoke Test (`https://blastradius-coral.vercel.app`):** Verified end-to-end against the deployed Vercel app and MongoDB Atlas:
   - First-try initial load and `/api/health` readiness
   - Catalog tier, missing-runbook, and search filters

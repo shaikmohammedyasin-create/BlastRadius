@@ -41,120 +41,6 @@ export interface BlastRadius3DProps {
   className?: string;
 }
 
-export const DEFAULT_BLAST_NODES: BlastNode[] = [
-  {
-    id: 'api-gateway',
-    name: 'API Gateway',
-    slug: 'api-gateway',
-    tier: 'critical',
-    owner: 'Platform Edge',
-    kind: 'gateway',
-  },
-  {
-    id: 'auth-service',
-    name: 'Auth Service',
-    slug: 'auth-service',
-    tier: 'critical',
-    owner: 'Identity Team',
-    kind: 'service',
-  },
-  {
-    id: 'billing-api',
-    name: 'Billing API',
-    slug: 'billing-api',
-    tier: 'critical',
-    owner: 'Revenue Core',
-    kind: 'service',
-  },
-  {
-    id: 'checkout-web',
-    name: 'Checkout Web',
-    slug: 'checkout-web',
-    tier: 'critical',
-    owner: 'Storefront Team',
-    kind: 'gateway',
-  },
-  {
-    id: 'redis-cache',
-    name: 'Redis Cache',
-    slug: 'redis-cache',
-    tier: 'critical',
-    owner: 'Data Infrastructure',
-    kind: 'data',
-  },
-  {
-    id: 'user-db',
-    name: 'User DB',
-    slug: 'user-db',
-    tier: 'critical',
-    owner: 'Data Infrastructure',
-    kind: 'data',
-  },
-  {
-    id: 'notification-worker',
-    name: 'Notification Worker',
-    slug: 'notification-worker',
-    tier: 'standard',
-    owner: 'Messaging Team',
-    kind: 'service',
-  },
-  {
-    id: 'order-worker',
-    name: 'Order Worker',
-    slug: 'order-worker',
-    tier: 'standard',
-    owner: 'Fulfillment Team',
-    kind: 'service',
-  },
-  {
-    id: 'webhook-gateway',
-    name: 'Webhook Gateway',
-    slug: 'webhook-gateway',
-    tier: 'standard',
-    owner: 'Integrations Team',
-    missingRunbook: true,
-    kind: 'gateway',
-  },
-  {
-    id: 'admin-portal',
-    name: 'Admin Portal',
-    slug: 'admin-portal',
-    tier: 'internal',
-    owner: 'Internal Tools',
-    kind: 'gateway',
-  },
-  {
-    id: 'analytics-ingest',
-    name: 'Analytics Ingest',
-    slug: 'analytics-ingest',
-    tier: 'internal',
-    owner: 'Data Platform',
-    missingRunbook: true,
-    kind: 'service',
-  },
-];
-
-// Directed edges: `from` impacts `to` (canonical BlastRadius impact direction).
-export const DEFAULT_BLAST_EDGES: BlastEdge[] = [
-  { from: 'user-db', to: 'auth-service', type: 'db' },
-  { from: 'user-db', to: 'billing-api', type: 'db' },
-  { from: 'user-db', to: 'notification-worker', type: 'db' },
-  { from: 'redis-cache', to: 'auth-service', type: 'db' },
-  { from: 'redis-cache', to: 'billing-api', type: 'db' },
-  { from: 'redis-cache', to: 'analytics-ingest', type: 'db' },
-  { from: 'notification-worker', to: 'billing-api', type: 'queue' },
-  { from: 'notification-worker', to: 'order-worker', type: 'queue' },
-  { from: 'analytics-ingest', to: 'order-worker', type: 'queue' },
-  { from: 'analytics-ingest', to: 'webhook-gateway', type: 'queue' },
-  { from: 'billing-api', to: 'order-worker', type: 'queue' },
-  { from: 'billing-api', to: 'webhook-gateway', type: 'queue' },
-  { from: 'billing-api', to: 'api-gateway', type: 'http' },
-  { from: 'auth-service', to: 'api-gateway', type: 'http' },
-  { from: 'order-worker', to: 'api-gateway', type: 'http' },
-  { from: 'api-gateway', to: 'checkout-web', type: 'http' },
-  { from: 'api-gateway', to: 'admin-portal', type: 'http' },
-];
-
 const TIER_COLORS: Record<BlastTier, string> = {
   critical: '#ef4444',
   standard: '#f59e0b',
@@ -464,16 +350,12 @@ export function BlastRadius3D({
   onInspectService,
   className = '',
 }: BlastRadius3DProps) {
-  const usingDefaults = nodes === undefined;
-  const activeNodes = useMemo(
-    () => (usingDefaults ? DEFAULT_BLAST_NODES : nodes),
-    [usingDefaults, nodes]
-  );
+  const activeNodes = useMemo(() => nodes ?? [], [nodes]);
   const activeEdges = useMemo(() => {
     const idSet = new Set(activeNodes.map((n) => n.id));
-    const sourceEdges = edges !== undefined ? edges : usingDefaults ? DEFAULT_BLAST_EDGES : [];
+    const sourceEdges = edges ?? [];
     return sourceEdges.filter((e) => idSet.has(e.from) && idSet.has(e.to) && e.from !== e.to);
-  }, [edges, activeNodes, usingDefaults]);
+  }, [edges, activeNodes]);
 
   const graphKey = useMemo(() => {
     const nodeKey = activeNodes

@@ -120,3 +120,20 @@ export function ensureDBConnected(): Promise<Connection> {
   }
   return scope.__mongoosePromise;
 }
+
+/**
+ * Disconnects the active Mongoose connection (if any) and clears the
+ * globalThis connection cache so a later call to `ensureDBConnected()`
+ * cannot fast-path onto a stale connection.
+ */
+export async function disconnectDB(): Promise<void> {
+  const scope = globalThis as typeof globalThis & {
+    __mongooseConn?: Connection;
+    __mongoosePromise?: Promise<Connection> | null;
+  };
+  if (mongoose.connection.readyState === 1) {
+    await mongoose.disconnect();
+  }
+  scope.__mongooseConn = undefined;
+  scope.__mongoosePromise = null;
+}

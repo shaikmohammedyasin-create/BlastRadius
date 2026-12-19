@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { connectDB } from './server/db.ts';
+import { connectDB, disconnectDB } from './server/db.ts';
 import { createApp } from './server/app.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -13,35 +13,13 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const port = Number(process.env.PORT || 3000);
   const mongoUri = (process.env.MONGODB_URI || '').trim();
-
-  let previewMongo: { stop: () => Promise<boolean> } | null = null;
-
-  if (mongoUri) {
-    await connectDB(mongoUri, { exitOnError: true });
-    console.log('[BlastRadius] Connected to MongoDB.');
-  } else if (process.env.DISABLE_HMR === 'true') {
-    const { MongoMemoryServer } = await import('mongodb-memory-server');
-    const { seedDatabase } = await import('./server/seed.ts');
-    const instance = await MongoMemoryServer.create();
-    previewMongo = instance;
-    await connectDB(instance.getUri(), { exitOnError: true });
-    const { serviceCount, edgeCount } = await seedDatabase();
-    console.log(
-      `[BlastRadius] Preview MongoDB ready and seeded: ${serviceCount} services, ${edgeCount} dependency edges.`
+  if (!mongoUri) {
+    throw new Error(
+      'MONGODB_URI is required. Set it to a reachable MongoDB connection string before starting the server.'
     );
-  } else {
-    console.error('[BlastRadius] FATAL: MONGODB_URI is not set. Exiting immediately.');
-    process.exit(1);
   }
-
-  const shutdown = async () => {
-    if (previewMongo) {
-      await previewMongo.stop().catch(() => {});
-    }
-    process.exit(0);
-  };
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
+  await connectDB(mongoUri, { exitOnError: false });
+  console.log('[BlastRadius] Connected to MongoDB.');
 
   const app = createApp({
     clientOrigin: process.env.APP_URL || process.env.CLIENT_ORIGIN || `http://localhost:${port}`,
@@ -67,9 +45,22 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, '0.0.0.0', () => {
     console.log(`[BlastRadius] Full-stack server running on http://localhost:${port}`);
   });
+
+  const shutdown = async () => {
+    server.close();
+    await disconnectDB().catch((err) => {
+      console.error('[BlastRadius] Warning: failed to disconnect from MongoDB during shutdown:', err);
+    });
+    process.exit(0);
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[BlastRadius] FATAL: failed to start server:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

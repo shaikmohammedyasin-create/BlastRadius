@@ -147,7 +147,7 @@ export default function App() {
     setReloadToken((k) => k + 1);
   }, []);
 
-  const graphNodes = useMemo<BlastNode[] | undefined>(
+  const graphNodes = useMemo<BlastNode[]>(
     () =>
       allServices.length > 0
         ? allServices.map((svc) => ({
@@ -158,11 +158,11 @@ export default function App() {
             owner: svc.ownerName || 'Unassigned',
             missingRunbook: !svc.runbookUrl,
           }))
-        : undefined,
+        : [],
     [allServices]
   );
 
-  const graphEdges = useMemo<BlastEdge[] | undefined>(
+  const graphEdges = useMemo<BlastEdge[]>(
     () =>
       allServices.length > 0 && allDependencies.length > 0
         ? allDependencies.map((dep) => ({
@@ -170,7 +170,7 @@ export default function App() {
             to: dep.toServiceId,
             type: dep.type,
           }))
-        : undefined,
+        : [],
     [allServices.length, allDependencies]
   );
 
@@ -402,7 +402,48 @@ export default function App() {
       </header>
 
       {show3D ? (
-        <main className="flex-1 w-full h-[calc(100vh-3rem)] overflow-hidden bg-[#f8fafc]">
+        <main className="relative flex-1 w-full h-[calc(100vh-3rem)] overflow-hidden bg-[#f8fafc]">
+          {error && !bannerDismissed && (
+            <div
+              role="alert"
+              className="absolute top-3 left-1/2 -translate-x-1/2 z-10 px-3.5 py-2.5 rounded bg-red-50 border border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-red-900 shadow-sm"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  {error.message}
+                  {error.code === 'DATABASE_DISCONNECTED' &&
+                    (isLocalHost ? (
+                      <>
+                        {' '}
+                        Set <code className="font-mono font-semibold">MONGODB_URI</code> and run{' '}
+                        <code className="font-mono font-semibold">npm run seed</code>.
+                      </>
+                    ) : (
+                      <> The backend is reconnecting to the database. Try again in a few seconds.</>
+                    ))}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={refreshAll}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-200 bg-white text-red-800 hover:bg-red-100 font-medium"
+                >
+                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBannerDismissed(true)}
+                  aria-label="Dismiss banner"
+                  className="p-1 rounded text-red-700 hover:bg-red-100"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {graphLoaded ? (
             <Suspense
               fallback={
@@ -414,7 +455,7 @@ export default function App() {
               <BlastRadius3D
                 nodes={graphNodes}
                 edges={graphEdges}
-                onInspectService={graphNodes ? handleInspectFrom3D : undefined}
+                onInspectService={handleInspectFrom3D}
                 className="h-[calc(100vh-3rem)] w-full"
               />
             </Suspense>
