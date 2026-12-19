@@ -7,8 +7,8 @@ coverage/
 .env*
 !.env.example
 
-# Vercel CLI generated file
-.vercel/README.txt
+# Vercel CLI generated files
+.vercel/
 
 # AI Studio session artifacts
 .aistudio/
