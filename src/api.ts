@@ -5,7 +5,6 @@ import type {
   ChangeCheckRecord,
   ChangeCheckStatus,
   DependencyCriticality,
-  DependencyRecord,
   DependencyType,
   ImpactReport,
   ServiceRecord,
@@ -19,7 +18,6 @@ export type {
   ChangeCheckRecord,
   ChangeCheckStatus,
   DependencyCriticality,
-  DependencyRecord,
   DependencyType,
   ImpactReport,
   RiskBreakdown,
@@ -43,12 +41,10 @@ export class ApiError extends Error {
   }
 }
 
-const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
-
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(API_BASE + url, {
+    response = await fetch(url, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
@@ -128,6 +124,31 @@ export function fetchServiceImpact(id: string, signal?: AbortSignal): Promise<Im
   return request(`/api/services/${encodeURIComponent(id)}/impact`, { signal });
 }
 
+export interface DependencyRecord {
+  _id: string;
+  fromServiceId: string;
+  toServiceId: string;
+  type: DependencyType;
+  criticality: DependencyCriticality;
+  createdAt?: string;
+}
+
+/**
+ * Note on response key shapes: the read endpoints wrap collections under a
+ * resource-specific key that does NOT match between resources —
+ * `fetchServices` returns `{ services: ServiceRecord[] }` (full records,
+ * keyed `ServiceRecord._id`), while `fetchDependencies` returns
+ * `{ dependencies: DependencyRecord[] }` where each record references its
+ * endpoints by id (`fromServiceId` / `toServiceId`) rather than embedding
+ * the service objects. Consumers must join by `_id` <-> `fromServiceId` /
+ * `toServiceId` themselves.
+ */
+export function fetchDependencies(
+  signal?: AbortSignal
+): Promise<{ dependencies: DependencyRecord[] }> {
+  return request('/api/dependencies', { signal });
+}
+
 export interface CreateDependencyPayload {
   fromServiceId: string;
   toServiceId: string;
@@ -143,12 +164,6 @@ export function createDependency(
 
 export function deleteDependency(id: string): Promise<{ deletedId: string }> {
   return request(`/api/dependencies/${encodeURIComponent(id)}`, { method: 'DELETE' });
-}
-
-export function fetchDependencies(
-  signal?: AbortSignal
-): Promise<{ dependencies: DependencyRecord[] }> {
-  return request('/api/dependencies', { signal });
 }
 
 export interface CreateChangeCheckPayload {

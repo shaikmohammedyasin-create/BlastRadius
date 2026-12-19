@@ -11,7 +11,6 @@ export const TIER_WEIGHTS: Record<ServiceTier, number> = {
   critical: 12,
   standard: 7,
   internal: 3,
-  Gateway: 5,
 };
 
 export const CRITICALITY_WEIGHTS: Record<DependencyCriticality, number> = {

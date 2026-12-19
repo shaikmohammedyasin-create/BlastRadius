@@ -1,4 +1,4 @@
-export type ServiceTier = 'critical' | 'standard' | 'internal' | 'Gateway';
+export type ServiceTier = 'critical' | 'standard' | 'internal';
 export type DependencyType = 'http' | 'queue' | 'db' | 'env';
 export type DependencyCriticality = 'hard' | 'soft';
 export type RiskLevel = 'low' | 'medium' | 'high';
@@ -60,16 +60,6 @@ export interface UpstreamDependencyItem {
   runbookUrl: string;
   type: DependencyType;
   criticality: DependencyCriticality;
-}
-
-export interface DependencyRecord {
-  _id: string;
-  fromServiceId: string;
-  toServiceId: string;
-  type: DependencyType;
-  criticality: DependencyCriticality;
-  createdAt?: string;
-  updatedAt?: string;
 }
 
 export interface ChangeCheckRecord {

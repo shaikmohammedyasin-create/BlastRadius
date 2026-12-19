@@ -1,3 +1,5 @@
+import path from 'path';
+import { fileURLToPath } from 'url';
 import mongoose from 'mongoose';
 import type { DependencyCriticality, DependencyType, ServiceTier } from '../shared/types.ts';
 import { loadEnv, connectDB } from './db.ts';
@@ -135,10 +137,7 @@ const SEED_EDGES: Array<[string, string, DependencyType, DependencyCriticality]>
   ['checkout-web', 'analytics-ingest', 'env', 'soft'],
 ];
 
-async function seed() {
-  const env = loadEnv({ exitOnMissingMongo: true });
-  await connectDB(env.mongodbUri, { exitOnError: true });
-
+export async function seedDatabase(): Promise<{ serviceCount: number; edgeCount: number }> {
   const serviceBySlug = new Map<string, ServiceDocument>();
 
   for (const svcData of SEED_SERVICES) {
@@ -199,14 +198,25 @@ async function seed() {
     }
   }
 
-  console.log(
-    `[BlastRadius] Seed complete: ${serviceBySlug.size} services, ${existingEdges.length} dependency edges.`
-  );
+  return { serviceCount: serviceBySlug.size, edgeCount: existingEdges.length };
+}
+
+async function seedCli() {
+  const env = loadEnv({ exitOnMissingMongo: true });
+  await connectDB(env.mongodbUri, { exitOnError: true });
+  const { serviceCount, edgeCount } = await seedDatabase();
+  console.log(`[BlastRadius] Seed complete: ${serviceCount} services, ${edgeCount} dependency edges.`);
   await mongoose.disconnect();
 }
 
-seed().catch(async (err) => {
-  console.error('[BlastRadius] Seed failed:', err);
-  await mongoose.disconnect();
-  process.exit(1);
-});
+const isMainModule =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  seedCli().catch(async (err) => {
+    console.error('[BlastRadius] Seed failed:', err);
+    await mongoose.disconnect();
+    process.exit(1);
+  });
+}

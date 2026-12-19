@@ -14,17 +14,34 @@ async function startServer() {
   const port = Number(process.env.PORT || 3000);
   const mongoUri = (process.env.MONGODB_URI || '').trim();
 
+  let previewMongo: { stop: () => Promise<boolean> } | null = null;
+
   if (mongoUri) {
     await connectDB(mongoUri, { exitOnError: true });
     console.log('[BlastRadius] Connected to MongoDB.');
-  } else if (process.env.DISABLE_HMR === 'true' && process.env.NODE_ENV !== 'production') {
-    console.warn(
-      '[BlastRadius] MONGODB_URI is not set. API persistence endpoints will return 503 until configured.'
+  } else if (process.env.DISABLE_HMR === 'true') {
+    const { MongoMemoryServer } = await import('mongodb-memory-server');
+    const { seedDatabase } = await import('./server/seed.ts');
+    const instance = await MongoMemoryServer.create();
+    previewMongo = instance;
+    await connectDB(instance.getUri(), { exitOnError: true });
+    const { serviceCount, edgeCount } = await seedDatabase();
+    console.log(
+      `[BlastRadius] Preview MongoDB ready and seeded: ${serviceCount} services, ${edgeCount} dependency edges.`
     );
   } else {
     console.error('[BlastRadius] FATAL: MONGODB_URI is not set. Exiting immediately.');
     process.exit(1);
   }
+
+  const shutdown = async () => {
+    if (previewMongo) {
+      await previewMongo.stop().catch(() => {});
+    }
+    process.exit(0);
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 
   const app = createApp({
     clientOrigin: process.env.APP_URL || process.env.CLIENT_ORIGIN || `http://localhost:${port}`,

@@ -1,5 +1,5 @@
 {
-  "name": "blastradius",
+  "name": "react-example",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -44,6 +44,5 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
-  },
-  "description": "Service Ownership & Pre-Deploy Impact Registry (Pure MERN)"
+  }
 }

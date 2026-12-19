@@ -318,7 +318,9 @@ export function createApp({
 
   app.get('/api/dependencies', async (_req, res, next) => {
     try {
-      const dependencies = await Dependency.find().sort({ createdAt: 1 }).lean();
+      const dependencies = await Dependency.find()
+        .select('_id fromServiceId toServiceId type criticality createdAt')
+        .lean();
       return res.status(200).json({ dependencies });
     } catch (err) {
       return next(err);

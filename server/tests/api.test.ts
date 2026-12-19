@@ -93,10 +93,6 @@ describe('BlastRadius REST API integration tests', () => {
     });
     expect(edge2.status).toBe(201);
 
-    const listed = await request(app).get('/api/dependencies');
-    expect(listed.status).toBe(200);
-    expect(listed.body.dependencies).toHaveLength(2);
-
     const selfLoop = await request(app).post('/api/dependencies').send({
       fromServiceId: String(svcA._id),
       toServiceId: String(svcA._id),

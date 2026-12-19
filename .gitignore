@@ -6,9 +6,13 @@ coverage/
 *.log
 .env*
 !.env.example
-.vercel/
-.vercel
 
-# agent artifacts
+# Vercel CLI generated file
+.vercel/README.txt
+
+# AI Studio session artifacts
+.aistudio/
+public/assets/
+metadata.json
 output.txt
 summary.md

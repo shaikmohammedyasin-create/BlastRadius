@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, Plus, RefreshCw, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertCircle, Box, Plus, RefreshCw, X } from 'lucide-react';
 import {
   ApiError,
   type CatalogSummary,
@@ -9,8 +9,12 @@ import {
   fetchDependencies,
   fetchServices,
 } from './api.ts';
+import {
+  BlastRadius3D,
+  type BlastEdge,
+  type BlastNode,
+} from './components/BlastRadius3D.tsx';
 import { AddServiceDialog, CommandPalette, LinkDependencyDialog } from './components/Dialogs.tsx';
-import { BlastRadius3D } from './components/BlastRadius3D';
 import { CatalogView } from './pages/CatalogView.tsx';
 import { ImpactView } from './pages/ImpactView.tsx';
 
@@ -26,10 +30,15 @@ function parseServiceIdFromPath(pathname: string): string | null {
   return match ? match[1] : null;
 }
 
+function is3DPath(pathname: string): boolean {
+  return pathname === '/3d' || pathname === '/3d/';
+}
+
 export default function App() {
   const [selectedServiceId, setSelectedServiceId] = useState<string | null>(() =>
     parseServiceIdFromPath(window.location.pathname)
   );
+  const [show3D, setShow3D] = useState<boolean>(() => is3DPath(window.location.pathname));
 
   const [search, setSearch] = useState('');
   const [tier, setTier] = useState<ServiceTier | ''>('');
@@ -37,7 +46,8 @@ export default function App() {
 
   const [services, setServices] = useState<ServiceRecord[]>([]);
   const [allServices, setAllServices] = useState<ServiceRecord[]>([]);
-  const [dependencies, setDependencies] = useState<DependencyRecord[]>([]);
+  const [allDependencies, setAllDependencies] = useState<DependencyRecord[]>([]);
+  const [graphLoaded, setGraphLoaded] = useState(false);
   const [summary, setSummary] = useState<CatalogSummary>(EMPTY_SUMMARY);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiError | null>(null);
@@ -48,7 +58,6 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [linkDefaultFromId, setLinkDefaultFromId] = useState<string | undefined>(undefined);
   const [bannerDismissed, setBannerDismissed] = useState(false);
-  const [show3DView, setShow3DView] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -74,17 +83,24 @@ export default function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchServices({}, controller.signal)
-      .then((data) => setAllServices(data.services))
-      .catch(() => {});
-    fetchDependencies(controller.signal)
-      .then((data) => setDependencies(data.dependencies))
-      .catch(() => {});
+    Promise.all([fetchServices({}, controller.signal), fetchDependencies(controller.signal)])
+      .then(([serviceData, depData]) => {
+        setAllServices(serviceData.services);
+        setAllDependencies(depData.dependencies);
+        setGraphLoaded(true);
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setGraphLoaded(true);
+      });
     return () => controller.abort();
   }, [reloadToken]);
 
   useEffect(() => {
-    const onPopState = () => setSelectedServiceId(parseServiceIdFromPath(window.location.pathname));
+    const onPopState = () => {
+      setSelectedServiceId(parseServiceIdFromPath(window.location.pathname));
+      setShow3D(is3DPath(window.location.pathname));
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -111,6 +127,7 @@ export default function App() {
       window.history.pushState({}, '', path);
     }
     setSelectedServiceId(parseServiceIdFromPath(path));
+    setShow3D(is3DPath(path));
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
@@ -118,16 +135,45 @@ export default function App() {
     setReloadToken((k) => k + 1);
   }, []);
 
+  const graphNodes = useMemo<BlastNode[] | undefined>(
+    () =>
+      allServices.length > 0
+        ? allServices.map((svc) => ({
+            id: svc._id,
+            name: svc.name,
+            slug: svc.slug,
+            tier: svc.tier,
+            owner: svc.ownerName || 'Unassigned',
+            missingRunbook: !svc.runbookUrl,
+          }))
+        : undefined,
+    [allServices]
+  );
+
+  const graphEdges = useMemo<BlastEdge[] | undefined>(
+    () =>
+      allServices.length > 0 && allDependencies.length > 0
+        ? allDependencies.map((dep) => ({
+            from: dep.fromServiceId,
+            to: dep.toServiceId,
+            type: dep.type,
+          }))
+        : undefined,
+    [allServices.length, allDependencies]
+  );
+
+  const handleInspectFrom3D = useCallback(
+    (serviceId: string) => navigate(`/services/${serviceId}`),
+    [navigate]
+  );
+
   return (
     <div className="min-h-screen bg-white text-gray-900 flex flex-col">
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-gray-200">
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-12 flex items-center justify-between gap-8">
           <button
             type="button"
-            onClick={() => {
-              setShow3DView(false);
-              navigate('/');
-            }}
+            onClick={() => navigate('/')}
             className="text-sm font-bold tracking-tight text-gray-900 hover:opacity-75 whitespace-nowrap shrink-0"
           >
             BlastRadius
@@ -138,11 +184,12 @@ export default function App() {
               type="button"
               onClick={() => {
                 setMissingRunbook(false);
-                setShow3DView(false);
                 navigate('/');
               }}
               className={`whitespace-nowrap shrink-0 hover:underline underline-offset-4 ${
-                !selectedServiceId && !missingRunbook ? 'text-gray-900 underline' : 'text-gray-500 hover:text-gray-900'
+                !show3D && !selectedServiceId && !missingRunbook
+                  ? 'text-gray-900 underline'
+                  : 'text-gray-500 hover:text-gray-900'
               }`}
             >
               Services
@@ -151,11 +198,12 @@ export default function App() {
               type="button"
               onClick={() => {
                 setMissingRunbook(true);
-                setShow3DView(false);
                 navigate('/');
               }}
               className={`whitespace-nowrap shrink-0 hover:underline underline-offset-4 ${
-                !selectedServiceId && missingRunbook ? 'text-amber-700 underline' : 'text-gray-500 hover:text-gray-900'
+                !show3D && !selectedServiceId && missingRunbook
+                  ? 'text-amber-700 underline'
+                  : 'text-gray-500 hover:text-gray-900'
               }`}
             >
               Missing Runbooks
@@ -172,15 +220,6 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setShow3DView((v) => !v)}
-              className={`whitespace-nowrap shrink-0 hover:underline underline-offset-4 ${
-                show3DView ? 'text-amber-700 underline' : 'text-gray-500 hover:text-gray-900'
-              }`}
-            >
-              {show3DView ? 'Exit 3D' : '3D View'}
-            </button>
-            <button
-              type="button"
               onClick={() => setPaletteOpen(true)}
               className="text-gray-500 hover:text-gray-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0"
             >
@@ -188,17 +227,49 @@ export default function App() {
             </button>
           </nav>
 
-          <button
-            type="button"
-            onClick={() => setAddOpen(true)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded bg-gray-900 text-white hover:bg-gray-800 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>New Service</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate(show3D ? '/' : '/3d')}
+              aria-pressed={show3D}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                show3D
+                  ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
+                  : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50 hover:text-gray-900'
+              }`}
+            >
+              <Box className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{show3D ? 'Exit 3D' : '3D Graph'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAddOpen(true)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded bg-gray-900 text-white hover:bg-gray-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>New Service</span>
+            </button>
+          </div>
         </div>
       </header>
 
+      {show3D ? (
+        <main className="flex-1 w-full h-[calc(100vh-3rem)] overflow-hidden bg-[#f8fafc]">
+          {graphLoaded ? (
+            <BlastRadius3D
+              nodes={graphNodes}
+              edges={graphEdges}
+              onInspectService={graphNodes ? handleInspectFrom3D : undefined}
+              className="h-[calc(100vh-3rem)] w-full"
+            />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-xs text-slate-500">
+              Loading 3D dependency graph...
+            </div>
+          )}
+        </main>
+      ) : (
       <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-6 pb-10">
         {isUnavailable && error && !bannerDismissed && (
           <div
@@ -239,23 +310,7 @@ export default function App() {
           </div>
         )}
 
-        {show3DView ? (
-          <section
-            aria-label="3D blast radius view"
-            className="mt-4 w-full h-[72vh] min-h-[560px]"
-          >
-            <BlastRadius3D
-              key={selectedServiceId ?? 'catalog'}
-              services={allServices.length > 0 ? allServices : services}
-              dependencies={dependencies}
-              selectedServiceId={selectedServiceId ?? undefined}
-              onSelect={(id) => navigate(`/services/${id}`)}
-              onBlast={() => {}}
-              onHeal={() => {}}
-              onClose={() => setShow3DView(false)}
-            />
-          </section>
-        ) : selectedServiceId ? (
+        {selectedServiceId ? (
           <ImpactView
             key={selectedServiceId}
             serviceId={selectedServiceId}
@@ -288,6 +343,7 @@ export default function App() {
           />
         )}
       </main>
+      )}
 
       <AddServiceDialog open={addOpen} onClose={() => setAddOpen(false)} onCreated={refreshAll} />
 

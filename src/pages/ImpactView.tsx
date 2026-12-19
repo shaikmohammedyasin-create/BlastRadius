@@ -89,11 +89,6 @@ export function ImpactView({
     fetchServiceImpact(serviceId, controller.signal)
       .then((data) => {
         setReport(data);
-        const requiresGuardrail =
-          data.riskLevel === 'high' ||
-          data.missingOwners.length > 0 ||
-          data.missingRunbooks.length > 0;
-        setCheckStatus(requiresGuardrail ? 'blocked' : 'pending');
         setLoading(false);
       })
       .catch((err) => {
@@ -186,12 +181,7 @@ export function ImpactView({
     try {
       await createChangeCheck(serviceId, { summary: trimmed, status: checkStatus });
       setCheckSummary('');
-      const requiresGuardrail =
-        report !== null &&
-        (report.riskLevel === 'high' ||
-          report.missingOwners.length > 0 ||
-          report.missingRunbooks.length > 0);
-      setCheckStatus(requiresGuardrail ? 'blocked' : 'pending');
+      setCheckStatus('pending');
       setReloadKey((k) => k + 1);
       onCatalogChanged();
     } catch (err) {
@@ -598,27 +588,6 @@ export function ImpactView({
                 </div>
               </div>
 
-              {(report.riskLevel === 'high' ||
-                report.missingOwners.length > 0 ||
-                report.missingRunbooks.length > 0) && (
-                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
-                  Guardrail: defaulted to <span className="font-mono font-medium">blocked</span>{' '}
-                  because of{' '}
-                  {[
-                    report.riskLevel === 'high' ? `high risk (${report.riskScore}/100)` : '',
-                    report.missingOwners.length > 0
-                      ? `${report.missingOwners.length} missing owner${report.missingOwners.length === 1 ? '' : 's'}`
-                      : '',
-                    report.missingRunbooks.length > 0
-                      ? `${report.missingRunbooks.length} missing runbook${report.missingRunbooks.length === 1 ? '' : 's'}`
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(', ')}
-                  . Click another status to override.
-                </p>
-              )}
-
               {checkError && <p className="text-xs text-red-700">{checkError}</p>}
 
               <div className="flex gap-2">
@@ -639,7 +608,7 @@ export function ImpactView({
                   disabled={savingCheck}
                   className="h-8 px-3 text-xs font-medium rounded bg-gray-900 text-white hover:bg-gray-800 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  {savingCheck ? 'Saving...' : 'Save'}
+                  {savingCheck ? 'Saving Check...' : 'Save Check'}
                 </button>
               </div>
             </form>

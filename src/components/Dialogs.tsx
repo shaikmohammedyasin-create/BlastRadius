@@ -384,7 +384,6 @@ export function LinkDependencyDialog({
   const [type, setType] = useState<DependencyType>('http');
   const [criticality, setCriticality] = useState<DependencyCriticality>('hard');
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
-  const [cyclePath, setCyclePath] = useState<string[] | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -396,7 +395,6 @@ export function LinkDependencyDialog({
       setType('http');
       setCriticality('hard');
       setConflictMessage(null);
-      setCyclePath(null);
       setSubmitting(false);
     }
   }, [open, defaultFromServiceId, services]);
@@ -408,7 +406,6 @@ export function LinkDependencyDialog({
     e.preventDefault();
     if (!fromServiceId || !toServiceId) return;
     setConflictMessage(null);
-    setCyclePath(null);
     setSubmitting(true);
 
     try {
@@ -418,8 +415,6 @@ export function LinkDependencyDialog({
     } catch (err) {
       if (err instanceof ApiError) {
         setConflictMessage(err.message);
-        const foundCycle = err.details?.find((d) => Array.isArray(d.cyclePath))?.cyclePath;
-        setCyclePath(foundCycle || null);
       } else {
         setConflictMessage('Unable to link dependency.');
       }
@@ -448,9 +443,6 @@ export function LinkDependencyDialog({
               <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0 mt-0.5" />
               <p className="font-medium">{conflictMessage}</p>
             </div>
-            {cyclePath && cyclePath.length > 0 && (
-              <p className="pl-5 font-mono text-red-800">Cycle: {cyclePath.join(' -> ')}</p>
-            )}
           </div>
         )}
 
@@ -469,7 +461,6 @@ export function LinkDependencyDialog({
                   onChange={(e) => {
                     setFromServiceId(e.target.value);
                     setConflictMessage(null);
-                    setCyclePath(null);
                   }}
                   className={INPUT_CLASS}
                 >
@@ -491,7 +482,6 @@ export function LinkDependencyDialog({
                   onChange={(e) => {
                     setToServiceId(e.target.value);
                     setConflictMessage(null);
-                    setCyclePath(null);
                   }}
                   className={INPUT_CLASS}
                 >

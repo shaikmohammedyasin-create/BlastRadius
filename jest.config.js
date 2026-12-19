@@ -5,5 +5,5 @@ export default {
     '^.+\\.ts$': './jest.transformer.mjs',
   },
   testMatch: ['**/server/tests/**/*.test.ts'],
-  testTimeout: 120000,
+  testTimeout: 30000,
 };

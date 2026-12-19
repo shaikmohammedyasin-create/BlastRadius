@@ -1,856 +1,1871 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  Flame,
+  HeartPulse,
+  RotateCcw,
+  X,
+} from 'lucide-react';
 
-// Types from shared
-import type { ServiceRecord, ServiceTier } from '../../shared/types';
+export type BlastTier = 'critical' | 'standard' | 'internal';
+export type BlastNodeKind = 'gateway' | 'data' | 'service';
+export type BlastLayout = 'orbital' | 'layered' | 'spread';
+export type BlastMode = 'blast' | 'inspect';
 
-// --- Core types matching the design ---
-type NodeObject = {
+export interface BlastNode {
   id: string;
   name: string;
-  tier: ServiceTier;
-  level: number;
-  baseColor: number;
-  mesh: THREE.Mesh;
-  group: THREE.Group;
-  halo: THREE.Mesh;
-  halo2?: THREE.Mesh;
-  dropLine: THREE.Line;
-  floorPad: THREE.Mesh;
-  labelEl: HTMLDivElement;
-  targetPos: THREE.Vector3;
-};
-
-type EdgeObject = {
-  from: string;
-  to: string;
-  t: number;
-  curve: THREE.CatmullRomCurve3;
-  line: THREE.Line;
-  pulse: THREE.Mesh;
-  pulseGlow: THREE.Mesh;
-  speed: number;
-};
-
-type Shockwave = {
-  mesh: THREE.Mesh;
-  maxAge: number;
-  age: number;
-  maxScale: number;
-};
-
-type BlastState = {
-  impactMap: Map<string, number>; // id -> hop count (0 = origin, >0 = impacted)
-  selectedId?: string;
-  mode: 'simulate' | 'inspect';
-  layout: 'orbital' | 'layered' | 'radial';
-  theme: 'coral' | 'blueprint' | 'wireframe';
-  pulseSpeed: number;
-  autoRotate: boolean;
-  showLabels: boolean;
-  isDragging: boolean;
-};
-
-interface BlastRadius3DProps {
-  services: ServiceRecord[];
-  dependencies: Array<{ fromServiceId: string; toServiceId: string }>;
-  selectedServiceId?: string;
-  onSelect?: (id: string) => void;
-  onBlast?: (id: string) => void;
-  onHeal?: (id: string) => void;
-  onClose?: () => void;
+  slug: string;
+  tier: BlastTier;
+  owner: string;
+  missingRunbook?: boolean;
+  kind?: BlastNodeKind;
 }
 
-const TIER_COLORS: Record<ServiceTier, number> = {
-  critical: 0xff6b5b,
-  standard: 0xfb923c,
-  internal: 0x4ade80,
-  Gateway: 0xffd700,
+export interface BlastEdge {
+  from: string;
+  to: string;
+  type?: string;
+}
+
+export interface BlastRadius3DProps {
+  nodes?: BlastNode[];
+  edges?: BlastEdge[];
+  onSelectNode?: (node: BlastNode | null) => void;
+  onInspectService?: (serviceId: string) => void;
+  className?: string;
+}
+
+export const DEFAULT_BLAST_NODES: BlastNode[] = [
+  {
+    id: 'api-gateway',
+    name: 'API Gateway',
+    slug: 'api-gateway',
+    tier: 'critical',
+    owner: 'Platform Edge',
+    kind: 'gateway',
+  },
+  {
+    id: 'auth-service',
+    name: 'Auth Service',
+    slug: 'auth-service',
+    tier: 'critical',
+    owner: 'Identity Team',
+    kind: 'service',
+  },
+  {
+    id: 'billing-api',
+    name: 'Billing API',
+    slug: 'billing-api',
+    tier: 'critical',
+    owner: 'Revenue Core',
+    kind: 'service',
+  },
+  {
+    id: 'checkout-web',
+    name: 'Checkout Web',
+    slug: 'checkout-web',
+    tier: 'critical',
+    owner: 'Storefront Team',
+    kind: 'gateway',
+  },
+  {
+    id: 'redis-cache',
+    name: 'Redis Cache',
+    slug: 'redis-cache',
+    tier: 'critical',
+    owner: 'Data Infrastructure',
+    kind: 'data',
+  },
+  {
+    id: 'user-db',
+    name: 'User DB',
+    slug: 'user-db',
+    tier: 'critical',
+    owner: 'Data Infrastructure',
+    kind: 'data',
+  },
+  {
+    id: 'notification-worker',
+    name: 'Notification Worker',
+    slug: 'notification-worker',
+    tier: 'standard',
+    owner: 'Messaging Team',
+    kind: 'service',
+  },
+  {
+    id: 'order-worker',
+    name: 'Order Worker',
+    slug: 'order-worker',
+    tier: 'standard',
+    owner: 'Fulfillment Team',
+    kind: 'service',
+  },
+  {
+    id: 'webhook-gateway',
+    name: 'Webhook Gateway',
+    slug: 'webhook-gateway',
+    tier: 'standard',
+    owner: 'Integrations Team',
+    missingRunbook: true,
+    kind: 'gateway',
+  },
+  {
+    id: 'admin-portal',
+    name: 'Admin Portal',
+    slug: 'admin-portal',
+    tier: 'internal',
+    owner: 'Internal Tools',
+    kind: 'gateway',
+  },
+  {
+    id: 'analytics-ingest',
+    name: 'Analytics Ingest',
+    slug: 'analytics-ingest',
+    tier: 'internal',
+    owner: 'Data Platform',
+    missingRunbook: true,
+    kind: 'service',
+  },
+];
+
+// Directed edges: `from` impacts `to` (canonical BlastRadius impact direction).
+export const DEFAULT_BLAST_EDGES: BlastEdge[] = [
+  { from: 'user-db', to: 'auth-service', type: 'db' },
+  { from: 'user-db', to: 'billing-api', type: 'db' },
+  { from: 'user-db', to: 'notification-worker', type: 'db' },
+  { from: 'redis-cache', to: 'auth-service', type: 'db' },
+  { from: 'redis-cache', to: 'billing-api', type: 'db' },
+  { from: 'redis-cache', to: 'analytics-ingest', type: 'db' },
+  { from: 'notification-worker', to: 'billing-api', type: 'queue' },
+  { from: 'notification-worker', to: 'order-worker', type: 'queue' },
+  { from: 'analytics-ingest', to: 'order-worker', type: 'queue' },
+  { from: 'analytics-ingest', to: 'webhook-gateway', type: 'queue' },
+  { from: 'billing-api', to: 'order-worker', type: 'queue' },
+  { from: 'billing-api', to: 'webhook-gateway', type: 'queue' },
+  { from: 'billing-api', to: 'api-gateway', type: 'http' },
+  { from: 'auth-service', to: 'api-gateway', type: 'http' },
+  { from: 'order-worker', to: 'api-gateway', type: 'http' },
+  { from: 'api-gateway', to: 'checkout-web', type: 'http' },
+  { from: 'api-gateway', to: 'admin-portal', type: 'http' },
+];
+
+const TIER_COLORS: Record<BlastTier, string> = {
+  critical: '#ef4444',
+  standard: '#f59e0b',
+  internal: '#10b981',
 };
 
-const TIER_LEVELS: Record<ServiceTier, number> = {
-  critical: 0,
-  standard: 1,
-  internal: 2,
-  Gateway: 3,
+const TIER_LABELS: Record<BlastTier, string> = {
+  critical: 'Critical',
+  standard: 'Standard',
+  internal: 'Internal',
 };
 
-const TIER_SHAPE: Record<ServiceTier, 'sphere' | 'cylinder' | 'plane'> = {
-  critical: 'sphere',
-  standard: 'cylinder',
-  internal: 'plane',
-  Gateway: 'plane',
+const BLAST_COLORS = {
+  origin: '#dc2626',
+  hop1: '#ea580c',
+  hop2: '#f59e0b',
+  edgeIdle: '#cbd5e1',
+  edgeHover: '#475569',
 };
 
-const LAYOUTS = ['orbital', 'layered', 'radial'] as const;
+const DEFAULT_CAMERA_POS = new THREE.Vector3(17.5, 13.5, 19.5);
+const DEFAULT_CAMERA_TARGET = new THREE.Vector3(0, 2.3, -0.5);
 
-const FLOOR_Y = -5.8;
+const SURFACE_STYLE: React.CSSProperties = {
+  backgroundColor: 'rgba(255, 255, 255, 0.88)',
+  borderColor: '#e2e8f0',
+  fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+};
+
+interface BlastResult {
+  originId: string;
+  hops: Map<string, number>;
+  edgeHops: Map<number, number>;
+  startedAt: number;
+}
+
+interface NodeVisual {
+  node: BlastNode;
+  kind: BlastNodeKind;
+  group: THREE.Group;
+  hitMesh: THREE.Mesh;
+  bodyMesh: THREE.Mesh;
+  bodyMat: THREE.MeshStandardMaterial;
+  collarMesh: THREE.Mesh;
+  collarMat: THREE.MeshStandardMaterial;
+  guideLine: THREE.Line;
+  guidePositions: Float32Array;
+  guideMat: THREE.LineBasicMaterial;
+  shadowMesh: THREE.Mesh;
+  shadowMat: THREE.MeshBasicMaterial;
+  baseColor: THREE.Color;
+  targetPos: THREE.Vector3;
+  currentPos: THREE.Vector3;
+  currentScale: number;
+  labelEl: HTMLButtonElement;
+  labelDotEl: HTMLSpanElement;
+  floatPhase: number;
+}
+
+interface EdgeVisual {
+  index: number;
+  from: string;
+  to: string;
+  curve: THREE.QuadraticBezierCurve3;
+  line: THREE.Line;
+  geometry: THREE.BufferGeometry;
+  positions: Float32Array;
+  material: THREE.LineBasicMaterial;
+  pulseMesh: THREE.Mesh;
+  pulseMat: THREE.MeshBasicMaterial;
+  pulseT: number;
+  pulseSpeed: number;
+}
+
+interface WaveRing {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  age: number;
+  maxAge: number;
+  maxRadius: number;
+  delay: number;
+}
+
+const CURVE_SEGMENTS = 36;
+const HOP_DELAY_SEC = 0.34;
+const NODE_BASE_Y_MIN = 1.65;
+
+function inferNodeKind(node: BlastNode): BlastNodeKind {
+  if (node.kind) return node.kind;
+  const key = `${node.slug} ${node.name}`.toLowerCase();
+  if (key.includes('db') || key.includes('database') || key.includes('redis') || key.includes('cache')) {
+    return 'data';
+  }
+  if (key.includes('gateway') || key.includes('web') || key.includes('portal') || key.includes('edge')) {
+    return 'gateway';
+  }
+  return 'service';
+}
+
+function createSoftShadowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const cx = size / 2;
+    const grad = ctx.createRadialGradient(cx, cx, size * 0.04, cx, cx, size * 0.48);
+    grad.addColorStop(0, 'rgba(100, 116, 139, 0.24)');
+    grad.addColorStop(0.55, 'rgba(148, 163, 184, 0.14)');
+    grad.addColorStop(0.78, 'rgba(148, 163, 184, 0.05)');
+    grad.addColorStop(1, 'rgba(148, 163, 184, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle crisp outer shadow ring
+    ctx.beginPath();
+    ctx.arc(cx, cx, size * 0.34, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function buildDataCylinderGeometry(): THREE.LatheGeometry {
+  // Smooth rounded bevelled cylinder profile for DB / Cache nodes
+  const pts: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, -0.58),
+    new THREE.Vector2(0.46, -0.58),
+    new THREE.Vector2(0.58, -0.52),
+    new THREE.Vector2(0.62, -0.4),
+    new THREE.Vector2(0.62, -0.14),
+    new THREE.Vector2(0.57, -0.09),
+    new THREE.Vector2(0.57, -0.04),
+    new THREE.Vector2(0.62, 0.01),
+    new THREE.Vector2(0.62, 0.19),
+    new THREE.Vector2(0.57, 0.24),
+    new THREE.Vector2(0.57, 0.29),
+    new THREE.Vector2(0.62, 0.34),
+    new THREE.Vector2(0.62, 0.44),
+    new THREE.Vector2(0.58, 0.54),
+    new THREE.Vector2(0.46, 0.58),
+    new THREE.Vector2(0.0, 0.58),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 40);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function computeBlastMap(
+  originId: string,
+  edges: BlastEdge[]
+): { hops: Map<string, number>; edgeHops: Map<number, number> } {
+  // Forward adjacency matches server/impact.ts: `from -> to` means `from` impacts `to`.
+  const outgoing = new Map<string, Array<{ neighbor: string; edgeIndex: number }>>();
+  edges.forEach((edge, edgeIndex) => {
+    const list = outgoing.get(edge.from) ?? [];
+    list.push({ neighbor: edge.to, edgeIndex });
+    outgoing.set(edge.from, list);
+  });
+
+  const hops = new Map<string, number>([[originId, 0]]);
+  const queue: string[] = [originId];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const currentHop = hops.get(current) ?? 0;
+    const nextList = outgoing.get(current) ?? [];
+    for (const { neighbor } of nextList) {
+      if (!hops.has(neighbor)) {
+        hops.set(neighbor, currentHop + 1);
+        queue.push(neighbor);
+      }
+    }
+  }
+
+  const edgeHops = new Map<number, number>();
+  edges.forEach((edge, edgeIndex) => {
+    const fromHop = hops.get(edge.from);
+    const toHop = hops.get(edge.to);
+    if (fromHop !== undefined && toHop !== undefined && toHop >= fromHop) {
+      edgeHops.set(edgeIndex, Math.max(1, toHop));
+    }
+  });
+
+  return { hops, edgeHops };
+}
+
+function computeLayoutPositions(
+  nodes: BlastNode[],
+  layout: BlastLayout
+): Map<string, THREE.Vector3> {
+  const positions = new Map<string, THREE.Vector3>();
+  const count = nodes.length;
+  if (count === 0) return positions;
+
+  if (layout === 'orbital') {
+    const dataNodes = nodes.filter((n) => inferNodeKind(n) === 'data');
+    const coreCritical = nodes.filter(
+      (n) => n.tier === 'critical' && inferNodeKind(n) !== 'data'
+    );
+    const outerNodes = nodes.filter((n) => n.tier !== 'critical');
+
+    const placeRing = (
+      list: BlastNode[],
+      radiusX: number,
+      radiusZ: number,
+      yBase: number,
+      angleOffset: number,
+      waveAmp: number
+    ) => {
+      list.forEach((node, i) => {
+        const theta = angleOffset + (i / Math.max(1, list.length)) * Math.PI * 2;
+        positions.set(
+          node.id,
+          new THREE.Vector3(
+            Math.cos(theta) * radiusX,
+            yBase + Math.sin(theta * 2) * waveAmp,
+            Math.sin(theta) * radiusZ
+          )
+        );
+      });
+    };
+
+    placeRing(dataNodes, 3.3, 3.0, 1.8, 0.35, 0.15);
+    placeRing(coreCritical, 6.8, 6.4, 3.05, Math.PI / 4, 0.32);
+    placeRing(outerNodes, 10.6, 9.8, 3.75, 0.2, 0.45);
+    return positions;
+  }
+
+  if (layout === 'layered') {
+    // Architectural tiered layout by role & tier
+    const rows: Record<string, { z: number; y: number; nodes: BlastNode[] }> = {
+      data: { z: 6.4, y: NODE_BASE_Y_MIN, nodes: [] },
+      workers: { z: 2.6, y: 2.55, nodes: [] },
+      core: { z: -1.4, y: 3.45, nodes: [] },
+      gateways: { z: -5.4, y: 4.35, nodes: [] },
+      portals: { z: -9.0, y: 5.15, nodes: [] },
+    };
+
+    for (const node of nodes) {
+      const kind = inferNodeKind(node);
+      const key = `${node.slug} ${node.name}`.toLowerCase();
+      if (kind === 'data') {
+        rows.data.nodes.push(node);
+      } else if (key.includes('portal') || key.includes('web')) {
+        rows.portals.nodes.push(node);
+      } else if (kind === 'gateway') {
+        rows.gateways.nodes.push(node);
+      } else if (node.tier === 'critical') {
+        rows.core.nodes.push(node);
+      } else {
+        rows.workers.nodes.push(node);
+      }
+    }
+
+    const activeRows = Object.values(rows).filter((r) => r.nodes.length > 0);
+    activeRows.forEach((row) => {
+      const spreadX = Math.max(6.2, (row.nodes.length - 1) * 5.2);
+      row.nodes.forEach((node, idx) => {
+        const x =
+          row.nodes.length === 1
+            ? 0
+            : -spreadX / 2 + (idx / (row.nodes.length - 1)) * spreadX;
+        positions.set(node.id, new THREE.Vector3(x, row.y, row.z));
+      });
+    });
+    return positions;
+  }
+
+  // Spread layout: generous golden-angle spiral with staggered heights
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  nodes.forEach((node, i) => {
+    const kind = inferNodeKind(node);
+    const t = count === 1 ? 0 : i / (count - 1);
+    const r = 2.8 + Math.sqrt(t) * 9.8;
+    const angle = i * goldenAngle + 0.45;
+    const tierY =
+      kind === 'data'
+        ? 1.75
+        : node.tier === 'critical'
+          ? 3.25
+          : node.tier === 'standard'
+            ? 2.85
+            : 4.15;
+    const y = tierY + Math.sin(i * 1.9) * 0.45;
+    positions.set(node.id, new THREE.Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r * 0.88));
+  });
+  return positions;
+}
+
+function disposeObjectMaterial(mat: THREE.Material | THREE.Material[]) {
+  if (Array.isArray(mat)) {
+    mat.forEach((m) => m.dispose());
+  } else {
+    mat.dispose();
+  }
+}
 
 export function BlastRadius3D({
-  services,
-  dependencies,
-  selectedServiceId,
-  onSelect,
-  onBlast,
-  onHeal,
-  onClose,
+  nodes,
+  edges,
+  onSelectNode,
+  onInspectService,
+  className = '',
 }: BlastRadius3DProps) {
-  // --- State ---
-  const [state, setState] = useState<BlastState>(() => ({
-    impactMap: new Map(),
-    mode: 'simulate' as const,
-    layout: 'orbital' as const,
-    theme: 'coral' as const,
-    pulseSpeed: 1,
-    autoRotate: true,
-    showLabels: true,
-    isDragging: false,
-  }));
+  const usingDefaults = nodes === undefined;
+  const activeNodes = useMemo(
+    () => (usingDefaults ? DEFAULT_BLAST_NODES : nodes),
+    [usingDefaults, nodes]
+  );
+  const activeEdges = useMemo(() => {
+    const idSet = new Set(activeNodes.map((n) => n.id));
+    const sourceEdges = edges !== undefined ? edges : usingDefaults ? DEFAULT_BLAST_EDGES : [];
+    return sourceEdges.filter((e) => idSet.has(e.from) && idSet.has(e.to) && e.from !== e.to);
+  }, [edges, activeNodes, usingDefaults]);
 
-  const [shockwaves, setShockwaves] = useState<Shockwave[]>([]);
+  const graphKey = useMemo(() => {
+    const nodeKey = activeNodes
+      .map((n) => `${n.id}|${n.name}|${n.tier}|${n.missingRunbook ? 1 : 0}|${n.kind ?? ''}`)
+      .join(';');
+    const edgeKey = activeEdges.map((e) => `${e.from}>${e.to}`).join(';');
+    return `${nodeKey}::${edgeKey}`;
+  }, [activeNodes, activeEdges]);
+
+  const [layout, setLayout] = useState<BlastLayout>('orbital');
+  const [mode, setMode] = useState<BlastMode>('blast');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [blastOriginId, setBlastOriginId] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
 
-  // Nodes are derived from the services prop (single source of truth).
-  const nodeDefs = useMemo(
-    () => services.map((s) => ({ id: s._id, name: s.name, tier: s.tier })),
-    [services]
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const labelsLayerRef = useRef<HTMLDivElement | null>(null);
+
+  const layoutRef = useRef<BlastLayout>(layout);
+  const modeRef = useRef<BlastMode>(mode);
+  const selectedIdRef = useRef<string | null>(selectedId);
+  const hoveredIdRef = useRef<string | null>(null);
+  const blastRef = useRef<BlastResult | null>(null);
+  const nodeVisualsRef = useRef<Map<string, NodeVisual>>(new Map());
+  const onSelectNodeRef = useRef(onSelectNode);
+  const cameraGoalRef = useRef<{
+    active: boolean;
+    pos: THREE.Vector3;
+    target: THREE.Vector3;
+  }>({
+    active: false,
+    pos: DEFAULT_CAMERA_POS.clone(),
+    target: DEFAULT_CAMERA_TARGET.clone(),
+  });
+  const triggerWaveFnRef = useRef<((nodeId: string) => void) | null>(null);
+  const clearWavesFnRef = useRef<(() => void) | null>(null);
+  const activeNodesRef = useRef(activeNodes);
+  const activeEdgesRef = useRef(activeEdges);
+
+  layoutRef.current = layout;
+  modeRef.current = mode;
+  selectedIdRef.current = selectedId;
+  onSelectNodeRef.current = onSelectNode;
+  activeNodesRef.current = activeNodes;
+  activeEdgesRef.current = activeEdges;
+
+  // Adjacency counts matching server/impact.ts (`from -> to`: upstream -> downstream)
+  const adjacency = useMemo(() => {
+    const upstream = new Map<string, string[]>(); // services that impact this node
+    const downstream = new Map<string, string[]>(); // services impacted by this node
+    activeNodes.forEach((n) => {
+      upstream.set(n.id, []);
+      downstream.set(n.id, []);
+    });
+    activeEdges.forEach((e) => {
+      upstream.get(e.to)?.push(e.from);
+      downstream.get(e.from)?.push(e.to);
+    });
+    return { upstream, downstream };
+  }, [activeNodes, activeEdges]);
+
+  const selectedNode = useMemo(
+    () => activeNodes.find((n) => n.id === selectedId) ?? null,
+    [activeNodes, selectedId]
   );
 
-  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
-  const sceneRef = useRef<THREE.Scene | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const worldRef = useRef<THREE.Group | null>(null);
-  const clockRef = useRef<THREE.Clock | null>(null);
-  const animateRef = useRef<number | null>(null);
-  const nodeObjectsMapRef = useRef<Map<string, NodeObject>>(new Map());
+  const selectedBlastStats = useMemo(() => {
+    if (!selectedNode) {
+      return { total: 0, hop1: 0, hop2Plus: 0, riskScore: 0, riskLevel: 'low' as const };
+    }
+    const { hops } = computeBlastMap(selectedNode.id, activeEdges);
+    const nodeById = new Map(activeNodes.map((n) => [n.id, n]));
+    const tierWeight: Record<BlastTier, number> = { critical: 12, standard: 7, internal: 3 };
+    let hop1 = 0;
+    let hop2Plus = 0;
+    let raw = 0;
+    hops.forEach((hop, id) => {
+      if (hop === 0) return;
+      if (hop === 1) hop1 += 1;
+      else hop2Plus += 1;
+      const target = nodeById.get(id);
+      if (!target) return;
+      raw += (1 / hop) * (tierWeight[target.tier] ?? 7);
+      if (target.missingRunbook) raw += 5;
+    });
+    const riskScore = Math.min(100, Math.round(raw));
+    const riskLevel: 'high' | 'medium' | 'low' =
+      riskScore >= 70 ? 'high' : riskScore >= 35 ? 'medium' : 'low';
+    return { total: hop1 + hop2Plus, hop1, hop2Plus, riskScore, riskLevel };
+  }, [selectedNode, activeNodes, activeEdges]);
 
-  const domRef = useRef<HTMLDivElement>(null);
+  const triggerBlast = useCallback(
+    (nodeId: string) => {
+      const { hops, edgeHops } = computeBlastMap(nodeId, activeEdges);
+      blastRef.current = {
+        originId: nodeId,
+        hops,
+        edgeHops,
+        startedAt: performance.now() / 1000,
+      };
+      setBlastOriginId(nodeId);
+      triggerWaveFnRef.current?.(nodeId);
+    },
+    [activeEdges]
+  );
 
-  // --- Derived: map services/nodes ---
-  const serviceMap = new Map(services.map(s => [s._id, s]));
+  const resetBlast = useCallback(() => {
+    blastRef.current = null;
+    setBlastOriginId(null);
+    clearWavesFnRef.current?.();
+  }, []);
 
-  // --- Effect: init Three.js scene ---
+  const resetCamera = useCallback(() => {
+    cameraGoalRef.current = {
+      active: true,
+      pos: DEFAULT_CAMERA_POS.clone(),
+      target: DEFAULT_CAMERA_TARGET.clone(),
+    };
+  }, []);
+
+  // Re-apply node target positions when layout switches
   useEffect(() => {
-    if (nodeDefs.length === 0 || !domRef.current) return;
+    const nextPositions = computeLayoutPositions(activeNodesRef.current, layout);
+    nodeVisualsRef.current.forEach((visual, id) => {
+      const target = nextPositions.get(id);
+      if (target) visual.targetPos.copy(target);
+    });
+  }, [layout, graphKey]);
 
-    const container = domRef.current;
+  // Clear or recompute active selection/blast if live graph topology changes
+  useEffect(() => {
+    if (selectedId && !activeNodes.some((n) => n.id === selectedId)) {
+      setSelectedId(null);
+      onSelectNodeRef.current?.(null);
+    }
+    if (blastOriginId) {
+      if (!activeNodes.some((n) => n.id === blastOriginId)) {
+        blastRef.current = null;
+        setBlastOriginId(null);
+        clearWavesFnRef.current?.();
+      } else if (blastRef.current) {
+        const { hops, edgeHops } = computeBlastMap(blastOriginId, activeEdges);
+        blastRef.current = {
+          originId: blastOriginId,
+          hops,
+          edgeHops,
+          startedAt: blastRef.current.startedAt,
+        };
+      }
+    }
+  }, [activeNodes, activeEdges, graphKey, selectedId, blastOriginId]);
+
+  useEffect(() => {
+    const graphNodes = activeNodesRef.current;
+    const graphEdges = activeEdgesRef.current;
+    const container = containerRef.current;
+    const labelsLayer = labelsLayerRef.current;
+    if (!container || !labelsLayer || graphNodes.length === 0) return;
+
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance',
+      });
     } catch {
-      setWebglError('WebGL is not available in this browser or device.');
+      setWebglError('WebGL is unavailable in this browser.');
       return;
     }
-    setWebglError(null);
 
-    const width = container.clientWidth || container.parentElement?.clientWidth || 800;
-    const height = container.clientHeight || container.parentElement?.clientHeight || 600;
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.shadowMap.enabled = true;
+    const gl = renderer.getContext();
+    let isSoftwareGl = false;
+    try {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const rendererStr = dbg
+        ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL))
+        : String(gl.getParameter(gl.RENDERER));
+      isSoftwareGl = /swiftshader|llvmpipe|software/i.test(rendererStr);
+    } catch {
+      isSoftwareGl = false;
+    }
 
-    container.appendChild(renderer.domElement);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isSoftwareGl ? 1 : 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.02;
+    renderer.setClearColor('#f8fafc', 1);
+
+    const canvas = renderer.domElement;
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    container.appendChild(canvas);
 
     const scene = new THREE.Scene();
-    sceneRef.current = scene;
+    scene.background = new THREE.Color('#f8fafc');
+    scene.fog = new THREE.Fog('#f8fafc', 32, 74);
 
-    const camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 1000);
-    camera.position.set(0, 2, 8);
-    cameraRef.current = camera;
+    // Subtle studio PMREM environment for satin material highlights
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.45;
+    roomEnv.dispose();
+    pmremGenerator.dispose();
 
-    const world = new THREE.Group();
-    worldRef.current = world;
-    scene.add(world);
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+    renderer.setSize(width, height, false);
 
-    const clock = new THREE.Clock();
-    clockRef.current = clock;
+    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 150);
+    camera.position.copy(DEFAULT_CAMERA_POS);
 
-    // --- Lights ---
-    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
-    scene.add(ambient);
+    const controls = new OrbitControls(camera, canvas);
+    controls.target.copy(DEFAULT_CAMERA_TARGET);
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.06;
+    controls.minDistance = 8;
+    controls.maxDistance = 42;
+    controls.maxPolarAngle = Math.PI * 0.482;
+    controls.minPolarAngle = 0.15;
+    controls.update();
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
-    dirLight.position.set(5, 10, 7);
-    scene.add(dirLight);
+    const cancelCameraGoal = () => {
+      cameraGoalRef.current.active = false;
+    };
+    controls.addEventListener('start', cancelCameraGoal);
 
-    const fillLight = new THREE.DirectionalLight(0x4ade80, 0.3);
-    fillLight.position.set(-5, -5, -5);
+    // Crisp light-studio lighting rig
+    const hemiLight = new THREE.HemisphereLight('#ffffff', '#dbe4f0', 0.9);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight('#fffaf2', 1.2);
+    keyLight.position.set(16, 26, 18);
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight('#dbeafe', 0.6);
+    fillLight.position.set(-16, 12, -14);
     scene.add(fillLight);
 
-    // --- Node creation ---
-    const nodeObjectsMap = new Map<string, NodeObject>();
-    nodeObjectsMapRef.current = nodeObjectsMap;
+    const rimLight = new THREE.DirectionalLight('#f8fafc', 0.35);
+    rimLight.position.set(0, 12, -22);
+    scene.add(rimLight);
 
-    nodeDefs.forEach((node, idx) => {
-      const tier = node.tier;
-      const color = TIER_COLORS[tier] || 0x38bdf8;
-      const level = TIER_LEVELS[tier] || 1;
+    // Subtle architectural floor plane & slate grid (#e2e8f0)
+    const floorGeo = new THREE.PlaneGeometry(140, 140);
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      roughness: 0.95,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = -0.01;
+    scene.add(floorMesh);
 
-      // Create group for position lerp
+    const gridHelper = new THREE.GridHelper(64, 32, '#e2e8f0', '#e2e8f0');
+    gridHelper.position.y = 0.002;
+    const gridMaterials = Array.isArray(gridHelper.material)
+      ? gridHelper.material
+      : [gridHelper.material];
+    gridMaterials.forEach((m) => {
+      m.transparent = true;
+      m.opacity = 0.72;
+      m.depthWrite = false;
+    });
+    scene.add(gridHelper);
+
+    // Secondary ultra-fine architectural grid
+    const subGrid = new THREE.GridHelper(32, 32, '#edf2f7', '#edf2f7');
+    subGrid.position.y = 0.001;
+    const subGridMats = Array.isArray(subGrid.material)
+      ? subGrid.material
+      : [subGrid.material];
+    subGridMats.forEach((m) => {
+      m.transparent = true;
+      m.opacity = 0.5;
+      m.depthWrite = false;
+    });
+    scene.add(subGrid);
+
+    // Shared geometries & procedural soft shadow texture
+    const sphereGeo = new THREE.SphereGeometry(0.62, 36, 28);
+    const dataGeo = buildDataCylinderGeometry();
+    const gatewayGeo = new THREE.OctahedronGeometry(0.72, 0);
+    const collarSphereGeo = new THREE.TorusGeometry(0.76, 0.026, 12, 48);
+    const collarDataGeo = new THREE.TorusGeometry(0.7, 0.024, 12, 48);
+    const collarGatewayGeo = new THREE.TorusGeometry(0.88, 0.024, 12, 48);
+    const hitGeo = new THREE.SphereGeometry(0.95, 16, 12);
+    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+    const shadowGeo = new THREE.PlaneGeometry(1.75, 1.75);
+    const shadowTexture = createSoftShadowTexture();
+    const pulseGeo = new THREE.SphereGeometry(0.11, 14, 12);
+    const waveRingGeo = new THREE.RingGeometry(0.84, 1.0, 56);
+
+    const nodeVisuals = new Map<string, NodeVisual>();
+    const hitTargets: THREE.Mesh[] = [];
+    const initialPositions = computeLayoutPositions(graphNodes, layoutRef.current);
+
+    // Precompute neighbor map for instant hover dimming
+    const neighborMap = new Map<string, Set<string>>();
+    graphNodes.forEach((n) => neighborMap.set(n.id, new Set([n.id])));
+    graphEdges.forEach((e) => {
+      neighborMap.get(e.from)?.add(e.to);
+      neighborMap.get(e.to)?.add(e.from);
+    });
+
+    const handleSelectFromLabel = (node: BlastNode) => {
+      setSelectedId(node.id);
+      onSelectNodeRef.current?.(node);
+      if (modeRef.current === 'blast') {
+        const { hops, edgeHops } = computeBlastMap(node.id, graphEdges);
+        blastRef.current = {
+          originId: node.id,
+          hops,
+          edgeHops,
+          startedAt: performance.now() / 1000,
+        };
+        setBlastOriginId(node.id);
+        spawnBlastRings(node.id);
+      }
+    };
+
+    const waveRings: WaveRing[] = [];
+    const clearWaveRings = () => {
+      while (waveRings.length > 0) {
+        const ring = waveRings.pop();
+        if (!ring) continue;
+        scene.remove(ring.mesh);
+        ring.material.dispose();
+      }
+    };
+    const spawnBlastRings = (originId: string) => {
+      clearWaveRings();
+      const origin = nodeVisuals.get(originId);
+      if (!origin) return;
+      const configs = [
+        { color: BLAST_COLORS.origin, maxRadius: 4.4, maxAge: 1.45, delay: 0 },
+        { color: BLAST_COLORS.hop1, maxRadius: 8.6, maxAge: 1.9, delay: 0.3 },
+        { color: BLAST_COLORS.hop2, maxRadius: 12.8, maxAge: 2.2, delay: 0.62 },
+      ];
+      for (const cfg of configs) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: cfg.color,
+          transparent: true,
+          opacity: 0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(waveRingGeo, mat);
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.position.set(origin.currentPos.x, 0.018, origin.currentPos.z);
+        mesh.scale.setScalar(0.1);
+        scene.add(mesh);
+        waveRings.push({
+          mesh,
+          material: mat,
+          age: 0,
+          maxAge: cfg.maxAge,
+          maxRadius: cfg.maxRadius,
+          delay: cfg.delay,
+        });
+      }
+    };
+    triggerWaveFnRef.current = spawnBlastRings;
+    clearWavesFnRef.current = clearWaveRings;
+
+    labelsLayer.innerHTML = '';
+
+    graphNodes.forEach((node, index) => {
+      const kind = inferNodeKind(node);
+      const baseColor = new THREE.Color(TIER_COLORS[node.tier]);
+      const pos = initialPositions.get(node.id)?.clone() ?? new THREE.Vector3(0, 2.5, 0);
+
       const group = new THREE.Group();
-      world.add(group);
+      group.position.copy(pos);
 
-      // Mesh - use tier-appropriate shape
-      let mesh: THREE.Mesh;
-      const geometryMap = {
-        sphere: new THREE.SphereGeometry(1, 32, 32),
-        cylinder: new THREE.CylinderGeometry(0.8, 0.8, 2, 32, 32),
-        plane: new THREE.PlaneGeometry(2, 2, 32, 32),
-      };
-      const material = new THREE.MeshStandardMaterial({
-        color,
-        emissive: color === 0xff6b5b ? 0xff3b4a : color === 0xfb923c ? 0xf57c00 : 0x3a9a6f,
-        flatShading: false,
+      const bodyGeo =
+        kind === 'data' ? dataGeo : kind === 'gateway' ? gatewayGeo : sphereGeo;
+      const collarGeo =
+        kind === 'data'
+          ? collarDataGeo
+          : kind === 'gateway'
+            ? collarGatewayGeo
+            : collarSphereGeo;
+
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: baseColor.clone(),
+        roughness: kind === 'data' ? 0.3 : kind === 'gateway' ? 0.24 : 0.28,
+        metalness: kind === 'data' ? 0.14 : 0.08,
+        transparent: true,
+        opacity: 1,
+        emissive: new THREE.Color('#000000'),
+        emissiveIntensity: 0,
       });
 
-      if (tier === 'Gateway') {
-        // Dual-ring gyro halo
-        const haloGeometry = new THREE.TorusGeometry(1.5, 0.15, 16, 64, Math.PI * 2);
-        const haloMaterial = new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.6 });
-        const halo = new THREE.Mesh(haloGeometry, haloMaterial);
-        halo.position.y = 1.2;
-        group.add(halo);
+      const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+      group.add(bodyMesh);
 
-        const innerHaloGeometry = new THREE.TorusGeometry(0.7, 0.1, 16, 32, Math.PI * 2);
-        const innerHalo = new THREE.Mesh(innerHaloGeometry, haloMaterial);
-        innerHalo.position.y = 1.2;
-        group.add(innerHalo);
-
-        // Main sphere for gateway
-        mesh = new THREE.Mesh(new THREE.SphereGeometry(1.2, 32, 32), material);
-        mesh.position.y = 1.2;
+      const collarMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#e2e8f0'),
+        roughness: 0.3,
+        metalness: 0.65,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const collarMesh = new THREE.Mesh(collarGeo, collarMat);
+      if (kind === 'gateway') {
+        collarMesh.rotation.set(Math.PI * 0.36, 0.35, 0);
       } else {
-        mesh = new THREE.Mesh(geometryMap[TIER_SHAPE[tier] || 'sphere'], material);
+        collarMesh.rotation.x = Math.PI / 2;
       }
+      group.add(collarMesh);
 
-      group.add(mesh);
+      const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+      hitMesh.userData.nodeId = node.id;
+      group.add(hitMesh);
+      hitTargets.push(hitMesh);
 
-      // Halo mesh (outer glow)
-      const haloGeometry = new THREE.SphereGeometry(1.4, 32, 32);
-      const haloMaterial = new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.3 });
-      const halo = new THREE.Mesh(haloGeometry, haloMaterial);
-      halo.position.copy(mesh.position);
-      group.add(halo);
+      scene.add(group);
 
-      // Halo2 mesh (inner glow animation)
-      const halo2Geometry = new THREE.SphereGeometry(0.8, 16, 16);
-      const halo2Material = new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.15 });
-      const halo2 = new THREE.Mesh(halo2Geometry, halo2Material);
-      halo2.position.copy(mesh.position);
-      group.add(halo2);
-
-      // Drop line (from node to floor)
-      const dropLineGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(0, 0, 0),
-        new THREE.Vector3(0, FLOOR_Y, 0),
+      // Thin vertical guide line to the floor plane
+      const guidePositions = new Float32Array([
+        pos.x,
+        pos.y - 0.6,
+        pos.z,
+        pos.x,
+        0.015,
+        pos.z,
       ]);
-      const dropLineMat = new THREE.LineBasicMaterial({ color: color, opacity: 0.4, transparent: true });
-      const dropLine = new THREE.Line(dropLineGeo, dropLineMat);
-      world.add(dropLine);
+      const guideGeo = new THREE.BufferGeometry();
+      guideGeo.setAttribute('position', new THREE.BufferAttribute(guidePositions, 3));
+      const guideMat = new THREE.LineBasicMaterial({
+        color: '#cbd5e1',
+        transparent: true,
+        opacity: 0.6,
+        depthWrite: false,
+      });
+      const guideLine = new THREE.Line(guideGeo, guideMat);
+      scene.add(guideLine);
 
-      // Floor pad
-      const floorPadGeo = new THREE.PlaneGeometry(0.5, 0.5);
-      const floorPadMat = new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.6 });
-      const floorPad = new THREE.Mesh(floorPadGeo, floorPadMat);
-      floorPad.position.set(0, FLOOR_Y + 0.05, 0);
-      world.add(floorPad);
+      // Soft circular radial contact shadow on the light floor plane
+      const shadowMat = new THREE.MeshBasicMaterial({
+        map: shadowTexture,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      });
+      const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+      shadowMesh.rotation.x = -Math.PI / 2;
+      shadowMesh.position.set(pos.x, 0.008, pos.z);
+      scene.add(shadowMesh);
 
-      // Label element
-      const labelEl = document.createElement('div');
-      labelEl.className = 'absolute bottom-4 left-1/2 -translate-x-1/2 text-xs font-medium text-slate-300 pointer-events-none';
-      labelEl.textContent = node.name;
-      (labelEl as any).style.display = 'none';
-      document.body.appendChild(labelEl);
+      // Crisp floating HTML pill label above the node
+      const labelEl = document.createElement('button');
+      labelEl.type = 'button';
+      labelEl.className =
+        'absolute left-0 top-0 pointer-events-auto cursor-pointer select-none inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium leading-none tracking-[-0.01em] whitespace-nowrap transition-[opacity,border-color,box-shadow] duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
+      labelEl.style.backgroundColor = 'rgba(255, 255, 255, 0.92)';
+      labelEl.style.borderColor = '#e2e8f0';
+      labelEl.style.color = '#0f172a';
+      labelEl.style.boxShadow = '0 1px 2px rgba(15, 23, 42, 0.06)';
+      labelEl.style.fontFamily = "'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+      labelEl.style.willChange = 'transform, opacity';
 
-      // Target position (for lerp)
-      const targetPos = new THREE.Vector3();
+      const dotEl = document.createElement('span');
+      dotEl.className = 'w-2 h-2 rounded-full shrink-0';
+      dotEl.style.backgroundColor = TIER_COLORS[node.tier];
+      labelEl.appendChild(dotEl);
 
-      nodeObjectsMap.set(node.id, {
-        id: node.id,
-        name: node.name,
-        tier,
-        level,
-        baseColor: color,
-        mesh,
+      const textEl = document.createElement('span');
+      textEl.textContent = node.name;
+      labelEl.appendChild(textEl);
+
+      if (node.missingRunbook) {
+        const warnEl = document.createElement('span');
+        warnEl.title = 'Missing runbook';
+        warnEl.className = 'w-1.5 h-1.5 rounded-full shrink-0 ring-2 ring-amber-100';
+        warnEl.style.backgroundColor = '#f59e0b';
+        labelEl.appendChild(warnEl);
+      }
+
+      labelEl.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        handleSelectFromLabel(node);
+      });
+      labelEl.addEventListener('pointerenter', () => {
+        hoveredIdRef.current = node.id;
+      });
+      labelEl.addEventListener('pointerleave', () => {
+        if (hoveredIdRef.current === node.id) hoveredIdRef.current = null;
+      });
+
+      labelsLayer.appendChild(labelEl);
+
+      nodeVisuals.set(node.id, {
+        node,
+        kind,
         group,
-        halo,
-        halo2,
-        dropLine,
-        floorPad,
+        hitMesh,
+        bodyMesh,
+        bodyMat,
+        collarMesh,
+        collarMat,
+        guideLine,
+        guidePositions,
+        guideMat,
+        shadowMesh,
+        shadowMat,
+        baseColor,
+        targetPos: pos.clone(),
+        currentPos: pos.clone(),
+        currentScale: 1,
         labelEl,
-        targetPos,
+        labelDotEl: dotEl,
+        floatPhase: index * 0.72,
       });
     });
 
-    // Deterministic layout positions per layout mode and tier level.
-    const levelCounts = new Map<number, number>();
-    nodeObjectsMap.forEach((no) => {
-      levelCounts.set(no.level, (levelCounts.get(no.level) ?? 0) + 1);
-    });
-    const levelSeen = new Map<number, number>();
-    let nodeIndex = 0;
-    nodeObjectsMap.forEach((no) => {
-      const idx = nodeIndex++;
-      const seen = levelSeen.get(no.level) ?? 0;
-      const levelTotal = levelCounts.get(no.level) ?? 1;
-      levelSeen.set(no.level, seen + 1);
-      const angle = (seen / levelTotal) * Math.PI * 2 + no.level * 0.7;
-      const pos = new THREE.Vector3();
-      if (state.layout === 'layered') {
-        const radius = 3.5 + no.level * 1.6;
-        pos.set(Math.cos(angle) * radius, 2.4 - no.level * 1.6, Math.sin(angle) * radius);
-      } else if (state.layout === 'radial') {
-        const radius = 2.5 + no.level * 2.5;
-        pos.set(Math.cos(angle) * radius, 1.2, Math.sin(angle) * radius);
-      } else {
-        const radius = 4.2 + no.level * 1.5;
-        pos.set(
-          Math.cos(angle) * radius,
-          1.6 + Math.sin((idx / Math.max(nodeObjectsMap.size, 1)) * Math.PI * 2) * 1.1,
-          Math.sin(angle) * radius
-        );
-      }
-      no.group.position.copy(pos);
-      no.targetPos.copy(pos);
-    });
+    nodeVisualsRef.current = nodeVisuals;
 
-    // --- Edge creation ---
-    const edgeObjectsMap = new Map<string, EdgeObject>();
-
-    dependencies.forEach((dep) => {
-      const fromService = serviceMap.get(dep.fromServiceId);
-      const toService = serviceMap.get(dep.toServiceId);
-      if (!fromService || !toService) return;
-
-      const fromNode = nodeObjectsMap.get(dep.fromServiceId);
-      const toNode = nodeObjectsMap.get(dep.toServiceId);
+    // Curved QuadraticBezierCurve3 dependency edges with pre-allocated Float32Array buffers
+    const tmpCurvePoint = new THREE.Vector3();
+    const edgeVisuals: EdgeVisual[] = [];
+    graphEdges.forEach((edge, index) => {
+      const fromNode = nodeVisuals.get(edge.from);
+      const toNode = nodeVisuals.get(edge.to);
       if (!fromNode || !toNode) return;
 
-      // Curve: start at from, control point offset upward based on distance, end at to
-      const curve = new THREE.CatmullRomCurve3([
-        fromNode.group.position,
-        new THREE.Vector3(0, 0, 0), // placeholder, will be updated in animate
-        toNode.group.position,
-      ], true);
+      const mid = fromNode.currentPos
+        .clone()
+        .add(toNode.currentPos)
+        .multiplyScalar(0.5);
+      mid.y += 1.15;
 
-      // Line geometry - 65 points along the curve, updated in animate
-      const lineGeo = new THREE.BufferGeometry();
-      lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(65 * 3), 3));
-      const lineMat = new THREE.LineBasicMaterial({ color: 0x64748b, opacity: 0.5, transparent: true });
-      const line = new THREE.Line(lineGeo, lineMat);
-      world.add(line);
+      const curve = new THREE.QuadraticBezierCurve3(
+        fromNode.currentPos.clone(),
+        mid,
+        toNode.currentPos.clone()
+      );
+      const positions = new Float32Array((CURVE_SEGMENTS + 1) * 3);
+      for (let s = 0; s <= CURVE_SEGMENTS; s++) {
+        curve.getPoint(s / CURVE_SEGMENTS, tmpCurvePoint);
+        positions[s * 3] = tmpCurvePoint.x;
+        positions[s * 3 + 1] = tmpCurvePoint.y;
+        positions[s * 3 + 2] = tmpCurvePoint.z;
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const material = new THREE.LineBasicMaterial({
+        color: BLAST_COLORS.edgeIdle,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+      });
+      const line = new THREE.Line(geometry, material);
+      scene.add(line);
 
-      // Pulse mesh traveling along curve
-      const pulseGeo = new THREE.SphereGeometry(0.2, 12, 12);
-      const pulseMat = new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.8 });
-      const pulse = new THREE.Mesh(pulseGeo, pulseMat);
-      world.add(pulse);
+      const pulseMat = new THREE.MeshBasicMaterial({
+        color: BLAST_COLORS.hop1,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const pulseMesh = new THREE.Mesh(pulseGeo, pulseMat);
+      pulseMesh.visible = false;
+      scene.add(pulseMesh);
 
-      // Pulse glow
-      const pulseGlowGeo = new THREE.SphereGeometry(0.4, 12, 12);
-      const pulseGlowMat = new THREE.MeshBasicMaterial({ color: 0xffd700, transparent: true, opacity: 0.4 });
-      const pulseGlow = new THREE.Mesh(pulseGlowGeo, pulseGlowMat);
-      world.add(pulseGlow);
-
-      // Speed
-      const speed = 1;
-
-      edgeObjectsMap.set(`${dep.fromServiceId}-${dep.toServiceId}`, {
-        from: dep.fromServiceId,
-        to: dep.toServiceId,
-        t: 0,
+      edgeVisuals.push({
+        index,
+        from: edge.from,
+        to: edge.to,
         curve,
         line,
-        pulse,
-        pulseGlow,
-        speed,
+        geometry,
+        positions,
+        material,
+        pulseMesh,
+        pulseMat,
+        pulseT: (index * 0.23) % 1,
+        pulseSpeed: 0.52 + (index % 3) * 0.08,
       });
     });
 
-    // --- State initialization ---
-    // Compute impact BFS from selected or first critical service
-    function computeImpactFrom(selected: string | undefined) {
-      const impactMap = new Map<string, number>();
+    // Reusable temp objects to avoid per-frame allocations
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    const tmpMid = new THREE.Vector3();
+    const tmpDir = new THREE.Vector3();
+    const tmpProj = new THREE.Vector3();
+    const tmpPulsePos = new THREE.Vector3();
+    const tmpColorTarget = new THREE.Color();
+    const originColor = new THREE.Color(BLAST_COLORS.origin);
+    const hop1Color = new THREE.Color(BLAST_COLORS.hop1);
+    const hop2Color = new THREE.Color(BLAST_COLORS.hop2);
+    const idleEdgeColor = new THREE.Color(BLAST_COLORS.edgeIdle);
+    const hoverEdgeColor = new THREE.Color(BLAST_COLORS.edgeHover);
+    const defaultCollarColor = new THREE.Color('#e2e8f0');
 
-      // Build adjacency: from -> [to, ...] (downstream direction)
-      const adj = new Map<string, string[]>();
-      dependencies.forEach((e) => {
-        const key = e.fromServiceId;
-        const arr = adj.get(key) || [];
-        arr.push(e.toServiceId);
-        adj.set(key, arr);
-      });
+    let pointerDownX = 0;
+    let pointerDownY = 0;
+    let pointerIsDown = false;
+    let lastRaycastMs = 0;
 
-      // BFS
-      const queue: [string, number][] = [];
-      if (selected && serviceMap.has(selected)) {
-        queue.push([selected, 0]);
-        impactMap.set(selected, 0);
-      } else if (services.length > 0) {
-        // Start from first critical service, then standard, then internal
-        for (const s of services) {
-          if (s.tier === 'critical') {
-            queue.push([s._id, 0]);
-            impactMap.set(s._id, 0);
-            break;
-          }
-        }
-        if (queue.length === 0) {
-          queue.push([services[0]._id, 0]);
-          impactMap.set(services[0]._id, 0);
+    const updateNdc = (event: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      pointerIsDown = true;
+      pointerDownX = event.clientX;
+      pointerDownY = event.clientY;
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      const now = performance.now();
+      if (now - lastRaycastMs < 24 || pointerIsDown) return;
+      lastRaycastMs = now;
+
+      updateNdc(event);
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(hitTargets, false);
+      if (hits.length > 0) {
+        const hitId = hits[0].object.userData.nodeId as string | undefined;
+        hoveredIdRef.current = hitId ?? null;
+        canvas.style.cursor = 'pointer';
+      } else {
+        hoveredIdRef.current = null;
+        canvas.style.cursor = 'grab';
+      }
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      const moved = Math.hypot(
+        event.clientX - pointerDownX,
+        event.clientY - pointerDownY
+      );
+      pointerIsDown = false;
+      if (moved > 6) return;
+
+      updateNdc(event);
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(hitTargets, false);
+      if (hits.length > 0) {
+        const hitId = hits[0].object.userData.nodeId as string | undefined;
+        const visual = hitId ? nodeVisuals.get(hitId) : undefined;
+        if (visual) {
+          handleSelectFromLabel(visual.node);
+          return;
         }
       }
+      setSelectedId(null);
+      onSelectNodeRef.current?.(null);
+    };
 
-      while (queue.length > 0) {
-        const [current, hop] = queue.shift()!;
-        const nextHop = hop + 1;
-        const neighbors = adj.get(current) || [];
-        for (const next of neighbors) {
-          if (!impactMap.has(next)) {
-            impactMap.set(next, nextHop);
-            queue.push([next, nextHop]);
-          }
-        }
+    const onPointerLeave = () => {
+      hoveredIdRef.current = null;
+      pointerIsDown = false;
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target instanceof HTMLElement ? event.target.tagName : '';
+      if (target === 'INPUT' || target === 'TEXTAREA' || target === 'SELECT') return;
+      if (event.key === 'Escape') {
+        setSelectedId(null);
+        onSelectNodeRef.current?.(null);
+      } else if (event.key.toLowerCase() === 'r') {
+        cameraGoalRef.current = {
+          active: true,
+          pos: DEFAULT_CAMERA_POS.clone(),
+          target: DEFAULT_CAMERA_TARGET.clone(),
+        };
       }
+    };
 
-      return impactMap;
-    }
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      setWebglError('WebGL rendering context was lost.');
+    };
+    const onContextRestored = () => {
+      setWebglError(null);
+    };
 
-    const initialSelected = selectedServiceId || (services.length > 0 ? services[0]._id : undefined);
-    const impactMap = initialSelected ? computeImpactFrom(initialSelected) : new Map();
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointerleave', onPointerLeave);
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+    window.addEventListener('keydown', onKeyDown);
 
-    // Apply impact to node objects
-    nodeObjectsMap.forEach((no) => {
-      const hop = impactMap.get(no.id) ?? -1;
-      no.group.userData.impactHop = hop;
-    });
-
-    // --- Orbit controls (manual, no auto-dispose) ---
-    let camTheta = 0.68;
-    let camPhi = 1.04;
-    let camRadius = 21.5;
-
-    function updateCameraPosition() {
-      camera.position.x = camRadius * Math.sin(camPhi) * Math.cos(camTheta);
-      camera.position.y = camRadius * Math.sin(camPhi) * Math.sin(camTheta);
-      camera.position.z = camRadius * Math.cos(camPhi);
-      camera.lookAt(world.position);
-    }
-
-    updateCameraPosition();
-
-    // --- Event listeners ---
-    const resizeHandler = () => {
-      const w = container.clientWidth || container.parentElement?.clientWidth || width;
-      const h = container.clientHeight || container.parentElement?.clientHeight || height;
-      camera.aspect = w / h;
+    // Responsive ResizeObserver
+    const resizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const nextW = Math.max(1, Math.round(entry.contentRect.width));
+      const nextH = Math.max(1, Math.round(entry.contentRect.height));
+      camera.aspect = nextW / nextH;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-    };
-    window.addEventListener('resize', resizeHandler);
-    const resizeObserver =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resizeHandler) : null;
-    resizeObserver?.observe(container);
-
-    // Mouse / touch interaction
-    let isMouseDown = false;
-    let lastMouse = { x: 0, y: 0 };
-    let draggedNodeId: string | null = null;
-
-    const rendererDom = renderer.domElement;
-
-    rendererDom.addEventListener('mousedown', (e) => {
-      isMouseDown = true;
-      lastMouse = { x: e.clientX, y: e.clientY };
-      // Check hit
-      const rect = rendererDom.getBoundingClientRect();
-      const mouse = new THREE.Vector2();
-      mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-      const raycaster = new THREE.Raycaster();
-      raycaster.setFromCamera(mouse, camera);
-      const intersects = raycaster.intersectObjects(
-        world.children.filter(c => (c as any).isMesh || (c as any).isLine),
-        true
-      );
-
-      if (intersects.length > 0) {
-        const intersected = intersects[0].object;
-        // Find the node whose group contains this mesh
-        for (const [id, no] of nodeObjectsMap.entries()) {
-          if (no.group.children.includes(intersected) || no.mesh === intersected || no.halo === intersected) {
-            draggedNodeId = id;
-            break;
-          }
-        }
-        for (const [id, eo] of edgeObjectsMap.entries()) {
-          if (eo.line.children.includes(intersected) || eo.pulse.children.includes(intersected)) {
-            // handle edge click
-          }
-        }
-      }
+      renderer.setSize(nextW, nextH, false);
     });
+    resizeObserver.observe(container);
 
-    rendererDom.addEventListener('mouseup', (e) => {
-      isMouseDown = false;
-      if (draggedNodeId) {
-        // Reset position on release
-        const no = nodeObjectsMap.get(draggedNodeId);
-        if (no) {
-          no.targetPos.copy(no.group.position);
-        }
-        draggedNodeId = null;
-      }
-    });
+    // Animation loop with software WebGL pacing
+    let rafId = 0;
+    let timeoutId: number | null = null;
+    let disposed = false;
+    let prevTime = performance.now() / 1000;
+    let elapsed = 0;
 
-    rendererDom.addEventListener('mousemove', (e) => {
-      if (!isMouseDown || !draggedNodeId) return;
-      const no = nodeObjectsMap.get(draggedNodeId);
-      if (!no) return;
-      const rect = rendererDom.getBoundingClientRect();
-      const mouseX = (e.clientX - rect.left) / rect.width;
-      const mouseY = (e.clientY - rect.top) / rect.height;
-      // Simple orbital move around dragged node
-      no.targetPos.x = (mouseX - 0.5) * 10;
-      no.targetPos.y = (mouseY - 0.5) * 10;
-      no.targetPos.z = (mouseX - 0.5) * 10;
-    });
-
-    rendererDom.addEventListener('click', (e) => {
-      const rect = rendererDom.getBoundingClientRect();
-      const mouse = new THREE.Vector2();
-      mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-      const raycaster = new THREE.Raycaster();
-      raycaster.setFromCamera(mouse, camera);
-      const intersects = raycaster.intersectObjects(
-        world.children.filter(c => (c as any).isMesh || (c as any).isLine),
-        true
-      );
-
-      if (intersects.length > 0) {
-        const intersected = intersects[0].object;
-        let clickedId: string | undefined;
-
-        // Find which node was clicked
-        for (const [id, no] of nodeObjectsMap.entries()) {
-          // Check if intersected is part of this node's group
-          const groupMeshes = [no.mesh, no.halo, ...(no.halo2 ? [no.halo2] : [])];
-          if (groupMeshes.some(m => m === intersected)) {
-            clickedId = id;
-            break;
-          }
-        }
-
-        if (clickedId && state.mode === 'simulate') {
-          onBlast?.(clickedId);
-          showToast(`Blast triggered on ${clickedId}`);
-        } else if (clickedId && state.mode === 'inspect') {
-          onSelect?.(clickedId);
-          showToast(`Inspect: traced connections from ${clickedId}`);
-        }
-      }
-    });
-
-    // Keyboard shortcuts
-    const keydownHandler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        setState(s => {
-          const next = !s.autoRotate;
-          showToast(next ? 'Auto-rotate ON' : 'Auto-rotate paused');
-          return { ...s, autoRotate: next };
-        });
-      } else if (e.key === 'r' || e.key === 'R') {
-        camTheta = 0.68;
-        camPhi = 1.04;
-        camRadius = 21.5;
-        updateCameraPosition();
-        showToast('Camera reset');
-      } else if (e.key === 'Escape') {
-        onHeal?.('all');
-        showToast('Heal all triggered');
-      } else if (e.key === 'l' || e.key === 'L') {
-        const next = LAYOUTS[(LAYOUTS.indexOf(state.layout) + 1) % LAYOUTS.length];
-        setState(s => ({ ...s, layout: next }));
-        showToast(`Layout: ${next}`);
+    const scheduleNext = (drawMs: number) => {
+      if (disposed) return;
+      if (isSoftwareGl && drawMs > 40) {
+        timeoutId = window.setTimeout(() => {
+          rafId = window.requestAnimationFrame(tick);
+        }, Math.min(240, drawMs * 1.4));
+      } else {
+        rafId = window.requestAnimationFrame(tick);
       }
     };
-    window.addEventListener('keydown', keydownHandler);
 
-    // --- Control buttons (from DOM refs) ---
-    // These would be wired from the parent App component's UI
-    // For now, we expose functions via state setters
+    const tick = () => {
+      if (disposed) return;
+      const drawStart = performance.now();
+      const nowSec = drawStart / 1000;
+      const dt = Math.min(0.05, Math.max(0.001, nowSec - prevTime));
+      prevTime = nowSec;
+      elapsed += dt;
 
-    // --- Animation loop ---
-    function animate() {
-      animateRef.current = requestAnimationFrame(animate);
-
-      const dt = Math.min(clockRef.current!.getDelta(), 0.05);
-      const elapsed = clockRef.current!.elapsedTime;
-
-      if (state.autoRotate && !state.isDragging) {
-        world.rotation.y += dt * 0.11;
+      // Smooth camera reset transition
+      if (cameraGoalRef.current.active) {
+        const lambda = 6.5;
+        camera.position.x = THREE.MathUtils.damp(
+          camera.position.x,
+          cameraGoalRef.current.pos.x,
+          lambda,
+          dt
+        );
+        camera.position.y = THREE.MathUtils.damp(
+          camera.position.y,
+          cameraGoalRef.current.pos.y,
+          lambda,
+          dt
+        );
+        camera.position.z = THREE.MathUtils.damp(
+          camera.position.z,
+          cameraGoalRef.current.pos.z,
+          lambda,
+          dt
+        );
+        controls.target.x = THREE.MathUtils.damp(
+          controls.target.x,
+          cameraGoalRef.current.target.x,
+          lambda,
+          dt
+        );
+        controls.target.y = THREE.MathUtils.damp(
+          controls.target.y,
+          cameraGoalRef.current.target.y,
+          lambda,
+          dt
+        );
+        controls.target.z = THREE.MathUtils.damp(
+          controls.target.z,
+          cameraGoalRef.current.target.z,
+          lambda,
+          dt
+        );
+        if (
+          camera.position.distanceTo(cameraGoalRef.current.pos) < 0.05 &&
+          controls.target.distanceTo(cameraGoalRef.current.target) < 0.05
+        ) {
+          cameraGoalRef.current.active = false;
+        }
       }
 
-      // Radar sweep
-      const radarElement = domRef.current!.querySelector('[data-radar]');
-      if (radarElement) {
-        // radar sweep logic would go here
-      }
+      controls.update();
 
-      // Smooth node interpolation, depth drop-lines, and glow pulse
-      nodeObjectsMap.forEach((o, id) => {
-        // Lerp target position
-        o.group.position.lerp(o.targetPos, Math.min(1, dt * 4.8));
+      const hoveredId = hoveredIdRef.current;
+      const currentSelectedId = selectedIdRef.current;
+      const activeBlast = blastRef.current;
+      const blastAge = activeBlast ? nowSec - activeBlast.startedAt : 0;
+      const hoveredNeighbors = hoveredId ? neighborMap.get(hoveredId) : null;
 
-        // Rotate
-        o.mesh.rotation.y += dt * 0.24;
+      const viewWidth = container.clientWidth || width;
+      const viewHeight = container.clientHeight || height;
 
-        // Halo rotation
-        o.halo.rotation.z += dt * (o.group.userData.impactHop === 0 ? 1.9 : 0.42);
+      // Update nodes + vertical drop lines + soft floor contact shadows + HTML labels
+      nodeVisuals.forEach((v, id) => {
+        const bob = Math.sin(elapsed * 1.35 + v.floatPhase) * 0.09;
+        v.currentPos.x = THREE.MathUtils.damp(v.currentPos.x, v.targetPos.x, 5.5, dt);
+        v.currentPos.y = THREE.MathUtils.damp(v.currentPos.y, v.targetPos.y + bob, 5.5, dt);
+        v.currentPos.z = THREE.MathUtils.damp(v.currentPos.z, v.targetPos.z, 5.5, dt);
+        v.group.position.copy(v.currentPos);
 
-        if (o.halo2) {
-          o.halo2.rotation.x += dt * 0.35;
-          o.halo2.rotation.z -= dt * 0.28;
-        }
-
-        // Scale pulse (origin beats)
-        const isOrigin = o.group.userData.impactHop === 0;
-        const s = isOrigin ? 1 + Math.sin(elapsed * 5.2) * 0.09 : 1;
-        o.mesh.scale.setScalar(s);
-
-        // Update drop line + floor pad
-        const dArr = o.dropLine.geometry.attributes.position.array;
-        dArr[0] = o.group.position.x; dArr[1] = o.group.position.y; dArr[2] = o.group.position.z;
-        dArr[3] = o.group.position.x; dArr[4] = FLOOR_Y; dArr[5] = o.group.position.z;
-        o.dropLine.geometry.attributes.position.needsUpdate = true;
-        o.floorPad.position.set(o.group.position.x, FLOOR_Y + 0.05, o.group.position.z);
-      });
-
-      // Update curved Bezier arcs & glowing pulses
-      edgeObjectsMap.forEach(e => {
-        const a = nodeObjectsMap.get(e.from);
-        const b = nodeObjectsMap.get(e.to);
-        if (!a || !b) return;
-
-        // Mid point for curve control
-        const dist = a.group.position.distanceTo(b.group.position);
-        const midY = Math.min(2.8, dist * 0.22);
-
-        e.curve.points = [
-          a.group.position.clone(),
-          new THREE.Vector3(0, midY, 0),
-          b.group.position.clone(),
-        ];
-
-        const pts = e.curve.getPoints(64);
-        const posArr = e.line.geometry.attributes.position.array;
-        for (let i = 0; i <= 64; i++) {
-          posArr[i * 3] = pts[i].x;
-          posArr[i * 3 + 1] = pts[i].y;
-          posArr[i * 3 + 2] = pts[i].z;
-        }
-        e.line.geometry.attributes.position.needsUpdate = true;
-
-        // Traveling pulse
-        const activeBlast = state.impactMap.has(e.from) && state.impactMap.has(e.to);
-        e.t = (e.t + dt * e.speed * state.pulseSpeed * (activeBlast ? 2.2 : 1)) % 1;
-        const pt = e.curve.getPointAt(e.t);
-        e.pulse.position.copy(pt);
-        e.pulseGlow.position.copy(pt);
-      });
-
-      // Expanding shockwaves
-      for (let i = shockwaves.length - 1; i >= 0; i--) {
-        const sw = shockwaves[i];
-        sw.age += dt;
-        const progress = sw.age / sw.maxAge;
-        if (progress >= 1) {
-          world.remove(sw.mesh);
-          sw.mesh.geometry.dispose();
-          const mats = Array.isArray(sw.mesh.material) ? sw.mesh.material : [sw.mesh.material];
-          mats.forEach(mat => mat.dispose());
-          shockwaves.splice(i, 1);
+        if (v.kind === 'gateway') {
+          v.bodyMesh.rotation.y += dt * 0.22;
+          v.collarMesh.rotation.z += dt * 0.35;
         } else {
-          const easeOut = 1 - Math.pow(1 - progress, 3);
-          const scale = 1 + easeOut * sw.maxScale;
-          sw.mesh.scale.set(scale, scale, scale);
-          const mats = Array.isArray(sw.mesh.material) ? sw.mesh.material : [sw.mesh.material];
-          mats.forEach(mat => (mat as THREE.MeshStandardMaterial).opacity = (1 - progress) * 0.85);
+          v.collarMesh.rotation.z += dt * 0.14;
         }
-      }
 
-      world.updateMatrixWorld();
-      renderer.render(scene, camera);
-    }
+        const hop = activeBlast ? activeBlast.hops.get(id) : undefined;
+        const hopArrived =
+          hop !== undefined && blastAge >= hop * HOP_DELAY_SEC;
 
-    // Start animation
-    animate();
+        const isHovered = hoveredId === id;
+        const isSelected = currentSelectedId === id;
+        const isNeighbor = hoveredNeighbors ? hoveredNeighbors.has(id) : true;
 
-    // --- Show toast helper (exported for parent use) ---
-    function showToast(message: string) {
-      // Create toast if not exists
-      let toast = document.getElementById('blastradius-toast');
-      if (!toast) {
-        toast = document.createElement('div');
-        toast.id = 'blastradius-toast';
-        toast.style.cssText = `
-          position: fixed; bottom: 2rem; left: 50%; transform: translateX(-50%);
-          background: #1e293b; color: #f1f5f9; padding: 0.75rem 1.25rem;
-          border-radius: 0.5rem; font-size: 0.875rem; z-index: 1000;
-          box-shadow: 0 4px 12px rgba(0,0,0,0.5);
-        `;
-        document.body.appendChild(toast);
-      }
-      toast.textContent = message;
-      toast.style.opacity = '1';
-      setTimeout(() => { toast.style.opacity = '0'; }, 3000);
-    }
+        let targetOpacity = 1;
+        let targetEmissive = 0;
+        let targetScale = 1;
+        tmpColorTarget.copy(v.baseColor);
+        let labelBorder = '#e2e8f0';
+        let labelDot = TIER_COLORS[v.node.tier];
+        let labelOpacity = 1;
 
-    // --- PNG Snapshot ---
-    const generateSnapshot = () => {
-      renderer.render(scene, camera);
-      const link = document.createElement('a');
-      link.download = 'blastradius-3d-canvas.png';
-      link.href = renderer.domElement.toDataURL('image/png');
-      link.click();
-    };
-
-    // We'll expose generateSnapshot via a ref for the parent to wire up
-
-    // --- Cleanup ---
-    return () => {
-      if (animateRef.current) {
-        cancelAnimationFrame(animateRef.current);
-      }
-      resizeObserver?.disconnect();
-      window.removeEventListener('resize', resizeHandler);
-      window.removeEventListener('keydown', keydownHandler);
-      // Remove label elements
-      nodeObjectsMap.forEach(no => {
-        if (no.labelEl && no.labelEl.parentNode) {
-          no.labelEl.parentNode.removeChild(no.labelEl);
+        if (activeBlast) {
+          if (hopArrived && hop === 0) {
+            tmpColorTarget.copy(originColor);
+            targetEmissive = 0.24 + Math.sin(elapsed * 4.5) * 0.07;
+            targetScale = 1.14 + Math.sin(elapsed * 4.0) * 0.03;
+            labelBorder = '#dc2626';
+            labelDot = BLAST_COLORS.origin;
+          } else if (hopArrived && hop === 1) {
+            tmpColorTarget.copy(hop1Color);
+            targetEmissive = 0.14;
+            targetScale = 1.06;
+            labelBorder = '#fdba74';
+            labelDot = BLAST_COLORS.hop1;
+          } else if (hopArrived && hop !== undefined && hop >= 2) {
+            tmpColorTarget.copy(hop2Color);
+            targetEmissive = 0.1;
+            targetScale = 1.03;
+            labelBorder = '#fcd34d';
+            labelDot = BLAST_COLORS.hop2;
+          } else {
+            targetOpacity = hoveredId && isNeighbor ? 0.85 : 0.28;
+            labelOpacity = hoveredId && isNeighbor ? 0.92 : 0.42;
+          }
+        } else if (hoveredId && !isNeighbor) {
+          targetOpacity = 0.28;
+          labelOpacity = 0.4;
         }
-      });
-      renderer.dispose();
-      renderer.domElement.remove();
-      rendererRef.current = null;
-      sceneRef.current = null;
-      cameraRef.current = null;
-      worldRef.current = null;
-      clockRef.current = null;
-    };
-  }, [nodeDefs, state.layout, state.theme, selectedServiceId, services, dependencies]);
 
-  // --- Effect: rebuild graph when state or data changes ---
-  useEffect(() => {
-    // Recompute impact map when selectedServiceId changes
-    if (selectedServiceId) {
-      function computeImpactFrom(selected: string) {
-        const impactMap = new Map<string, number>();
-        const adj = new Map<string, string[]>();
-        dependencies.forEach((e) => {
-          const key = e.fromServiceId;
-          const arr = adj.get(key) || [];
-          arr.push(e.toServiceId);
-          adj.set(key, arr);
-        });
-        const queue: [string, number][] = [[selected, 0]];
-        impactMap.set(selected, 0);
-        const visited = new Set([selected]);
-        while (queue.length > 0) {
-          const [current, hop] = queue.shift()!;
-          const nextHop = hop + 1;
-          const neighbors = adj.get(current) || [];
-          for (const next of neighbors) {
-            if (!visited.has(next)) {
-              impactMap.set(next, nextHop);
-              visited.add(next);
-              queue.push([next, nextHop]);
-            }
+        if (isHovered || isSelected) {
+          targetScale = Math.max(targetScale, isSelected ? 1.12 : 1.09);
+          targetOpacity = 1;
+          labelOpacity = 1;
+          if (!hopArrived) {
+            labelBorder = '#94a3b8';
+            targetEmissive = Math.max(targetEmissive, 0.12);
           }
         }
-        return impactMap;
-      }
-      // Apply impact
-      const nodeObjectsMap = nodeObjectsMapRef.current;
-      nodeObjectsMap.forEach((no: NodeObject) => {
-        const hop = computeImpactFrom(selectedServiceId!).get(no.id) ?? -1;
-        no.group.userData.impactHop = hop;
+
+        v.currentScale = THREE.MathUtils.damp(v.currentScale, targetScale, 8, dt);
+        v.group.scale.setScalar(v.currentScale);
+
+        v.bodyMat.color.lerp(tmpColorTarget, Math.min(1, dt * 8));
+        v.bodyMat.emissive.copy(tmpColorTarget);
+        v.bodyMat.emissiveIntensity = THREE.MathUtils.damp(
+          v.bodyMat.emissiveIntensity,
+          targetEmissive,
+          8,
+          dt
+        );
+        v.bodyMat.opacity = THREE.MathUtils.damp(v.bodyMat.opacity, targetOpacity, 8, dt);
+
+        v.collarMat.opacity = THREE.MathUtils.damp(
+          v.collarMat.opacity,
+          targetOpacity * 0.9,
+          8,
+          dt
+        );
+        v.collarMat.color.lerp(
+          hopArrived ? tmpColorTarget : defaultCollarColor,
+          Math.min(1, dt * 6)
+        );
+
+        // Update vertical guide line from node bottom down to floor
+        const posAttr = v.guideLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+        v.guidePositions[0] = v.currentPos.x;
+        v.guidePositions[1] = v.currentPos.y - 0.56 * v.currentScale;
+        v.guidePositions[2] = v.currentPos.z;
+        v.guidePositions[3] = v.currentPos.x;
+        v.guidePositions[4] = 0.014;
+        v.guidePositions[5] = v.currentPos.z;
+        posAttr.needsUpdate = true;
+
+        v.guideMat.opacity = THREE.MathUtils.damp(
+          v.guideMat.opacity,
+          hopArrived ? 0.72 : targetOpacity * 0.55,
+          8,
+          dt
+        );
+        v.guideMat.color.lerp(
+          hopArrived ? tmpColorTarget : idleEdgeColor,
+          Math.min(1, dt * 6)
+        );
+
+        // Update soft circular shadow ring on floor plane
+        v.shadowMesh.position.set(v.currentPos.x, 0.008, v.currentPos.z);
+        const shadowScale = THREE.MathUtils.clamp(
+          1.22 - (v.currentPos.y - 1.5) * 0.075,
+          0.72,
+          1.25
+        );
+        v.shadowMesh.scale.setScalar(shadowScale * (hopArrived ? 1.15 : 1));
+        v.shadowMat.opacity = THREE.MathUtils.damp(
+          v.shadowMat.opacity,
+          targetOpacity * 0.85,
+          8,
+          dt
+        );
+
+        // Project label world position to screen coordinates
+        tmpProj.set(v.currentPos.x, v.currentPos.y + 0.96 * v.currentScale, v.currentPos.z);
+        tmpProj.project(camera);
+        if (tmpProj.z < -1 || tmpProj.z > 1) {
+          v.labelEl.style.opacity = '0';
+          v.labelEl.style.pointerEvents = 'none';
+        } else {
+          const sx = (tmpProj.x * 0.5 + 0.5) * viewWidth;
+          const sy = (-tmpProj.y * 0.5 + 0.5) * viewHeight;
+          v.labelEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+          v.labelEl.style.opacity = labelOpacity.toFixed(2);
+          v.labelEl.style.pointerEvents = labelOpacity > 0.35 ? 'auto' : 'none';
+          v.labelEl.style.borderColor = labelBorder;
+          v.labelDotEl.style.backgroundColor = labelDot;
+        }
       });
-    }
-  }, [selectedServiceId, dependencies]);
 
-  // --- Expose generateSnapshot ---
-  const generateSnapshot = useCallback(() => {
-    // TODO: implement snapshot generation
-  }, []);
-  const snapshotRef = useRef(generateSnapshot);
+      // Update curved QuadraticBezierCurve3 edges + traveling pulse dots
+      for (const e of edgeVisuals) {
+        const fromV = nodeVisuals.get(e.from);
+        const toV = nodeVisuals.get(e.to);
+        if (!fromV || !toV) continue;
 
-  // --- Render the canvas container; Three.js mounts into domRef ---
-  return (
-    <div className="relative w-full h-full min-h-[520px] rounded border border-gray-200 overflow-hidden bg-slate-950">
-      {webglError ? (
-        <div
-          role="alert"
-          className="absolute inset-0 flex items-center justify-center p-6 text-center"
-        >
-          <div>
-            <p className="text-sm font-semibold text-slate-100">3D view unavailable</p>
-            <p className="mt-1 text-xs text-slate-400">{webglError}</p>
-          </div>
+        tmpMid.copy(fromV.currentPos).add(toV.currentPos).multiplyScalar(0.5);
+        tmpDir.copy(fromV.currentPos).sub(toV.currentPos);
+        const dist = tmpDir.length();
+        tmpMid.y += Math.min(2.1, 0.72 + dist * 0.14);
+
+        e.curve.v0.copy(fromV.currentPos);
+        e.curve.v1.copy(tmpMid);
+        e.curve.v2.copy(toV.currentPos);
+        for (let s = 0; s <= CURVE_SEGMENTS; s++) {
+          e.curve.getPoint(s / CURVE_SEGMENTS, tmpCurvePoint);
+          e.positions[s * 3] = tmpCurvePoint.x;
+          e.positions[s * 3 + 1] = tmpCurvePoint.y;
+          e.positions[s * 3 + 2] = tmpCurvePoint.z;
+        }
+        (e.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+
+        const edgeHop = activeBlast ? activeBlast.edgeHops.get(e.index) : undefined;
+        const edgeArrived =
+          edgeHop !== undefined && blastAge >= Math.max(0, edgeHop - 0.55) * HOP_DELAY_SEC;
+
+        const isHoverConnected =
+          hoveredId !== null && (e.from === hoveredId || e.to === hoveredId);
+
+        let edgeOpacity = 0.62;
+        tmpColorTarget.copy(idleEdgeColor);
+
+        if (activeBlast) {
+          if (edgeArrived && edgeHop === 1) {
+            tmpColorTarget.copy(hop1Color);
+            edgeOpacity = 0.95;
+          } else if (edgeArrived && edgeHop !== undefined && edgeHop >= 2) {
+            tmpColorTarget.copy(hop2Color);
+            edgeOpacity = 0.9;
+          } else {
+            edgeOpacity = isHoverConnected ? 0.55 : 0.16;
+          }
+        } else if (hoveredId !== null) {
+          if (isHoverConnected) {
+            tmpColorTarget.copy(hoverEdgeColor);
+            edgeOpacity = 0.94;
+          } else {
+            edgeOpacity = 0.16;
+          }
+        }
+
+        e.material.color.lerp(tmpColorTarget, Math.min(1, dt * 8));
+        e.material.opacity = THREE.MathUtils.damp(e.material.opacity, edgeOpacity, 8, dt);
+
+        if (activeBlast && edgeArrived && edgeHop !== undefined) {
+          e.pulseMesh.visible = true;
+          // Pulse travels from `from` (origin/failing dep) -> `to` (impacted downstream consumer)
+          e.pulseT = (e.pulseT + dt * e.pulseSpeed) % 1;
+          e.curve.getPoint(e.pulseT, tmpPulsePos);
+          e.pulseMesh.position.copy(tmpPulsePos);
+          e.pulseMat.color.copy(edgeHop === 1 ? hop1Color : hop2Color);
+          e.pulseMat.opacity = Math.sin(e.pulseT * Math.PI) * 0.95;
+        } else {
+          e.pulseMesh.visible = false;
+        }
+      }
+
+      // Animate expanding blast shockwave rings on the floor plane
+      for (let i = waveRings.length - 1; i >= 0; i--) {
+        const ring = waveRings[i];
+        ring.age += dt;
+        if (ring.age < ring.delay) {
+          ring.material.opacity = 0;
+          continue;
+        }
+        const progress = (ring.age - ring.delay) / ring.maxAge;
+        if (progress >= 1) {
+          scene.remove(ring.mesh);
+          ring.material.dispose();
+          waveRings.splice(i, 1);
+          continue;
+        }
+        const eased = 1 - Math.pow(1 - progress, 3);
+        ring.mesh.scale.setScalar(0.35 + eased * ring.maxRadius);
+        ring.material.opacity = (1 - progress) * 0.42;
+      }
+
+      renderer.render(scene, camera);
+      const drawMs = performance.now() - drawStart;
+      scheduleNext(drawMs);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      disposed = true;
+      triggerWaveFnRef.current = null;
+      clearWavesFnRef.current = null;
+      window.cancelAnimationFrame(rafId);
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      resizeObserver.disconnect();
+      controls.removeEventListener('start', cancelCameraGoal);
+      controls.dispose();
+
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointerleave', onPointerLeave);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      window.removeEventListener('keydown', onKeyDown);
+
+      // Dispose node visuals & remove HTML labels
+      nodeVisuals.forEach((v) => {
+        v.bodyMat.dispose();
+        v.collarMat.dispose();
+        v.guideLine.geometry.dispose();
+        v.guideMat.dispose();
+        v.shadowMat.dispose();
+        v.labelEl.remove();
+      });
+      nodeVisuals.clear();
+      nodeVisualsRef.current = new Map();
+
+      // Dispose edge visuals
+      edgeVisuals.forEach((e) => {
+        e.geometry.dispose();
+        e.material.dispose();
+        e.pulseMat.dispose();
+      });
+
+      // Dispose active wave rings
+      waveRings.forEach((r) => {
+        scene.remove(r.mesh);
+        r.material.dispose();
+      });
+
+      // Dispose shared geometries, materials, textures & environment
+      sphereGeo.dispose();
+      dataGeo.dispose();
+      gatewayGeo.dispose();
+      collarSphereGeo.dispose();
+      collarDataGeo.dispose();
+      collarGatewayGeo.dispose();
+      hitGeo.dispose();
+      hitMat.dispose();
+      shadowGeo.dispose();
+      shadowTexture.dispose();
+      pulseGeo.dispose();
+      waveRingGeo.dispose();
+      floorGeo.dispose();
+      floorMat.dispose();
+      gridHelper.geometry.dispose();
+      disposeObjectMaterial(gridHelper.material);
+      subGrid.geometry.dispose();
+      disposeObjectMaterial(subGrid.material);
+      envTarget.dispose();
+
+      renderer.dispose();
+      if (canvas.parentElement === container) {
+        container.removeChild(canvas);
+      }
+      labelsLayer.innerHTML = '';
+    };
+  }, [graphKey]);
+
+  const upstreamCount = selectedNode
+    ? adjacency.upstream.get(selectedNode.id)?.length ?? 0
+    : 0;
+  const downstreamCount = selectedNode
+    ? adjacency.downstream.get(selectedNode.id)?.length ?? 0
+    : 0;
+
+  if (webglError) {
+    return (
+      <div
+        className={`relative w-full h-full min-h-[520px] flex items-center justify-center bg-[#f8fafc] border border-slate-200 rounded-2xl p-6 text-center ${className}`}
+      >
+        <div className="max-w-sm space-y-2">
+          <p className="text-sm font-semibold text-slate-900">3D Graph Unavailable</p>
+          <p className="text-xs text-slate-500">{webglError}</p>
         </div>
-      ) : (
-        <div ref={domRef} className="absolute inset-0" />
+      </div>
+    );
+  }
+
+  if (activeNodes.length === 0) {
+    return (
+      <div
+        className={`relative w-full h-full min-h-[420px] flex items-center justify-center bg-[#f8fafc] border border-slate-200 rounded-2xl p-6 text-center ${className}`}
+        style={{
+          fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+        }}
+      >
+        <div className="max-w-xs space-y-1.5">
+          <p className="text-sm font-semibold text-slate-900">No services to visualize</p>
+          <p className="text-xs text-slate-500">
+            Add services to the registry or pass nodes into BlastRadius3D to render the 3D graph.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`relative w-full h-full min-h-[460px] overflow-hidden bg-[#f8fafc] select-none ${className}`}
+      style={{
+        fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+      }}
+    >
+      {/* WebGL Canvas Host */}
+      <div ref={containerRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Projected Floating HTML Pill Labels */}
+      <div
+        ref={labelsLayerRef}
+        aria-label="Service node labels"
+        className="absolute inset-0 overflow-hidden pointer-events-none z-10"
+      />
+
+      {/* Top-Right Inspector Card (shown only when a node is selected) */}
+      {selectedNode && (
+        <aside
+          aria-label="Selected service inspector"
+          className="absolute top-3 left-3 right-3 sm:left-auto sm:top-4 sm:right-4 z-20 sm:w-[276px] max-h-[55%] overflow-y-auto rounded-2xl border shadow-sm p-4 text-slate-900"
+          style={SURFACE_STYLE}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: TIER_COLORS[selectedNode.tier] }}
+                />
+                <h2 className="text-sm font-semibold text-slate-900 truncate">
+                  {selectedNode.name}
+                </h2>
+              </div>
+              <p className="mt-0.5 text-[11px] font-mono text-slate-500 truncate">
+                {selectedNode.slug}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedId(null);
+                onSelectNode?.(null);
+              }}
+              aria-label="Close inspector"
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="mt-3 pt-3 border-t border-slate-200/80 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">Tier</span>
+              <span
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium border"
+                style={{
+                  borderColor: `${TIER_COLORS[selectedNode.tier]}33`,
+                  backgroundColor: `${TIER_COLORS[selectedNode.tier]}12`,
+                  color:
+                    selectedNode.tier === 'critical'
+                      ? '#b91c1c'
+                      : selectedNode.tier === 'standard'
+                        ? '#b45309'
+                        : '#047857',
+                }}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: TIER_COLORS[selectedNode.tier] }}
+                />
+                {TIER_LABELS[selectedNode.tier]}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">Owner</span>
+              <span className="font-medium text-slate-800 truncate">{selectedNode.owner}</span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">Runbook</span>
+              {selectedNode.missingRunbook ? (
+                <span className="inline-flex items-center gap-1 font-medium text-amber-700">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Missing
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Linked
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2">
+                <div className="text-[10px] font-medium text-slate-500 uppercase tracking-wide">
+                  Upstream
+                </div>
+                <div className="mt-0.5 text-base font-semibold text-slate-900 tabular-nums">
+                  {upstreamCount}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2">
+                <div className="text-[10px] font-medium text-slate-500 uppercase tracking-wide">
+                  Downstream
+                </div>
+                <div className="mt-0.5 text-base font-semibold text-slate-900 tabular-nums">
+                  {downstreamCount}
+                </div>
+              </div>
+            </div>
+
+            {blastOriginId === selectedNode.id && (
+              <div className="rounded-xl border border-orange-200 bg-orange-50/90 px-2.5 py-2 space-y-1.5 text-[11px] text-orange-900">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium">Blast reach</span>
+                  <span className="font-semibold tabular-nums">
+                    {selectedBlastStats.total}{' '}
+                    {selectedBlastStats.total === 1 ? 'service' : 'services'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[10px] text-orange-800 tabular-nums">
+                  <span>
+                    Hop 1: {selectedBlastStats.hop1} · Hop 2+: {selectedBlastStats.hop2Plus}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-semibold uppercase tracking-wide ${
+                      selectedBlastStats.riskLevel === 'high'
+                        ? 'bg-red-100 text-red-800'
+                        : selectedBlastStats.riskLevel === 'medium'
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    Risk {selectedBlastStats.riskScore}/100
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-3.5 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => triggerBlast(selectedNode.id)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-orange-600 text-white hover:bg-orange-700 transition-colors"
+            >
+              <Flame className="w-3.5 h-3.5" />
+              Trigger Blast
+            </button>
+            <button
+              type="button"
+              onClick={resetBlast}
+              disabled={!blastOriginId}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+            >
+              <HeartPulse className="w-3.5 h-3.5" />
+              Heal
+            </button>
+          </div>
+
+          {onInspectService && (
+            <button
+              type="button"
+              onClick={() => onInspectService(selectedNode.id)}
+              className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-medium border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+            >
+              <span>Open Impact Report</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </aside>
       )}
-      {onClose && (
+
+      {/* Bottom-Left Compact Frosted Pill Toolbar */}
+      <div
+        role="toolbar"
+        aria-label="3D graph controls"
+        className="absolute bottom-3 left-3 right-3 sm:bottom-4 sm:left-4 sm:right-auto z-20 flex flex-wrap items-center justify-center sm:justify-start gap-1.5 rounded-2xl border shadow-sm p-1.5 max-w-[calc(100%-1.5rem)]"
+        style={SURFACE_STYLE}
+      >
+        {/* Layout Selector */}
+        <div className="flex items-center rounded-xl bg-slate-100/90 p-0.5">
+          {(['orbital', 'layered', 'spread'] as const).map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              onClick={() => setLayout(opt)}
+              aria-pressed={layout === opt}
+              className={`px-2.5 py-1 rounded-[10px] text-[11px] font-medium capitalize transition-colors ${
+                layout === opt
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              {opt}
+            </button>
+          ))}
+        </div>
+
+        <div className="hidden sm:block w-px h-5 bg-slate-200 mx-0.5" aria-hidden="true" />
+
+        {/* Interaction Mode */}
+        <div className="flex items-center rounded-xl bg-slate-100/90 p-0.5">
+          {(['blast', 'inspect'] as const).map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              onClick={() => setMode(opt)}
+              aria-pressed={mode === opt}
+              className={`px-2.5 py-1 rounded-[10px] text-[11px] font-medium capitalize transition-colors ${
+                mode === opt
+                  ? opt === 'blast'
+                    ? 'bg-white text-orange-700 shadow-xs'
+                    : 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              {opt}
+            </button>
+          ))}
+        </div>
+
+        <div className="hidden sm:block w-px h-5 bg-slate-200 mx-0.5" aria-hidden="true" />
+
         <button
           type="button"
-          onClick={onClose}
-          className="absolute top-3 right-3 z-10 px-3 py-1.5 text-xs font-medium rounded bg-white/90 text-gray-900 hover:bg-white shadow"
+          onClick={resetBlast}
+          disabled={!blastOriginId}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none transition-colors"
         >
-          Exit 3D
+          <HeartPulse className="w-3.5 h-3.5" />
+          Reset Blast
         </button>
-      )}
+
+        <button
+          type="button"
+          onClick={resetCamera}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          Reset Camera
+        </button>
+      </div>
     </div>
   );
 }
 
-// Helper to get the container ref
-BlastRadius3D.displayName = 'BlastRadius3D';
-
-export function useBlastRadius3DContainer({
-  services,
-  dependencies,
-  selectedServiceId,
-  onSelect,
-  onBlast,
-  onHeal,
-}: BlastRadius3DProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!containerRef.current) return;
-
-    // Render the component - the canvas is created inside
-    // We just need to ensure the container exists and resize
-    const resize = () => {
-      if (containerRef.current) {
-        containerRef.current.style.height = 'calc(100vh - 4rem)';
-        containerRef.current.style.width = '100%';
-      }
-    };
-    resize();
-
-    window.addEventListener('resize', resize);
-    return () => window.removeEventListener('resize', resize);
-  }, []);
-
-  return containerRef;
-}
+export default BlastRadius3D;
