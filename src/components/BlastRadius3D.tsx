@@ -656,7 +656,7 @@ export function BlastRadius3D({
       isSoftwareGl = false;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isSoftwareGl ? 1 : 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isSoftwareGl ? 1 : 1.5));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.02;
@@ -1189,9 +1189,12 @@ export function BlastRadius3D({
     let disposed = false;
     let prevTime = performance.now() / 1000;
     let elapsed = 0;
+    let loopPaused = false;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const shouldRunLoop = () => !document.hidden && !reducedMotion.matches;
 
     const scheduleNext = (drawMs: number) => {
-      if (disposed) return;
+      if (disposed || loopPaused) return;
       if (isSoftwareGl && drawMs > 40) {
         timeoutId = window.setTimeout(() => {
           rafId = window.requestAnimationFrame(tick);
@@ -1505,7 +1508,35 @@ export function BlastRadius3D({
       scheduleNext(drawMs);
     };
 
+    const pauseLoop = () => {
+      if (loopPaused || disposed) return;
+      loopPaused = true;
+      window.cancelAnimationFrame(rafId);
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+    const resumeLoop = () => {
+      if (!loopPaused || disposed || !shouldRunLoop()) return;
+      loopPaused = false;
+      prevTime = performance.now() / 1000;
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) pauseLoop();
+      else resumeLoop();
+    };
+    const onReducedMotionChange = (event: MediaQueryListEvent) => {
+      if (event.matches) pauseLoop();
+      else resumeLoop();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    reducedMotion.addEventListener('change', onReducedMotionChange);
+
     rafId = window.requestAnimationFrame(tick);
+    if (!shouldRunLoop()) pauseLoop();
 
     return () => {
       disposed = true;

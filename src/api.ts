@@ -124,6 +124,15 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   return performRequest<T>(url, options, false);
 }
 
+// Describes a catalog mutation so callers can update in-memory state
+// immediately; a live refetch still runs afterwards.
+export type CatalogChange =
+  | { type: 'create'; service: ServiceRecord }
+  | { type: 'delete-service'; id: string }
+  | { type: 'delete-dependency'; dependencyId: string }
+  | { type: 'create-dependency'; dependency: DependencyRecord }
+  | { type: 'create-change-check' };
+
 export interface ServiceFilters {
   tier?: ServiceTier | '';
   q?: string;

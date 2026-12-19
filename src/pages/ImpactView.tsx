@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   ApiError,
+  type CatalogChange,
   type ChangeCheckStatus,
   type ImpactReport,
   createChangeCheck,
@@ -25,7 +26,7 @@ interface ImpactViewProps {
   onBack: () => void;
   onInspectService: (serviceId: string) => void;
   onOpenLinkDependency: (fromServiceId: string) => void;
-  onCatalogChanged: () => void;
+  onCatalogChanged: (change: CatalogChange) => void;
 }
 
 type EdgeFilter = 'all' | 'hard';
@@ -145,7 +146,7 @@ export function ImpactView({
     setActionError(null);
     try {
       await deleteService(serviceId);
-      onCatalogChanged();
+      onCatalogChanged({ type: 'delete-service', id: serviceId });
       onBack();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Unable to delete service.');
@@ -161,7 +162,7 @@ export function ImpactView({
       await deleteDependency(dependencyId);
       setConfirmUnlinkId(null);
       setReloadKey((k) => k + 1);
-      onCatalogChanged();
+      onCatalogChanged({ type: 'delete-dependency', dependencyId });
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Unable to remove dependency.');
     } finally {
@@ -183,7 +184,7 @@ export function ImpactView({
       setCheckSummary('');
       setCheckStatus('pending');
       setReloadKey((k) => k + 1);
-      onCatalogChanged();
+      onCatalogChanged({ type: 'create-change-check' });
     } catch (err) {
       setCheckError(err instanceof ApiError ? err.message : 'Unable to save change check.');
     } finally {

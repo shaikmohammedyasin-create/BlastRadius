@@ -377,7 +377,13 @@ export function LinkDependencyDialog({
   onClose: () => void;
   services: ServiceRecord[];
   defaultFromServiceId?: string;
-  onLinked: () => void;
+  onLinked: (dependency: {
+    _id: string;
+    fromServiceId: string;
+    toServiceId: string;
+    type: DependencyType;
+    criticality: DependencyCriticality;
+  }) => void;
 }) {
   const [fromServiceId, setFromServiceId] = useState('');
   const [toServiceId, setToServiceId] = useState('');
@@ -409,8 +415,8 @@ export function LinkDependencyDialog({
     setSubmitting(true);
 
     try {
-      await createDependency({ fromServiceId, toServiceId, type, criticality });
-      onLinked();
+      const { dependency } = await createDependency({ fromServiceId, toServiceId, type, criticality });
+      onLinked({ _id: dependency._id, fromServiceId, toServiceId, type, criticality });
       onClose();
     } catch (err) {
       if (err instanceof ApiError) {

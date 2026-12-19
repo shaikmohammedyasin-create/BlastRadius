@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Box, Menu, Plus, RefreshCw, X } from 'lucide-react';
 import {
   ApiError,
+  type CatalogChange,
   type CatalogSummary,
   type DependencyRecord,
   type ServiceRecord,
@@ -9,11 +10,11 @@ import {
   fetchDependencies,
   fetchServices,
 } from './api.ts';
-import {
-  BlastRadius3D,
-  type BlastEdge,
-  type BlastNode,
-} from './components/BlastRadius3D.tsx';
+import type { BlastEdge, BlastNode } from './components/BlastRadius3D.tsx';
+
+// Code-split the WebGL/3D view so the three.js chunk is only fetched when the
+// user actually opens the /3d route.
+const BlastRadius3D = lazy(() => import('./components/BlastRadius3D.tsx'));
 import { AddServiceDialog, CommandPalette, LinkDependencyDialog } from './components/Dialogs.tsx';
 import { CatalogView } from './pages/CatalogView.tsx';
 import { ImpactView } from './pages/ImpactView.tsx';
@@ -67,12 +68,15 @@ export default function App() {
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  // Text search is applied client-side (displayServices below) so typing in
+  // the search box never issues a per-keystroke request; tier and
+  // missing-runbook stay server-filtered to preserve aggregate counts.
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
 
-    fetchServices({ q: search, tier, missingRunbook }, controller.signal)
+    fetchServices({ tier, missingRunbook }, controller.signal)
       .then((data) => {
         setServices(data.services);
         setSummary(data.summary);
@@ -87,7 +91,7 @@ export default function App() {
       });
 
     return () => controller.abort();
-  }, [search, tier, missingRunbook, reloadToken]);
+  }, [tier, missingRunbook, reloadToken]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -170,6 +174,63 @@ export default function App() {
     [allServices.length, allDependencies]
   );
 
+  // Client-side text filtering + derived summary counts, memoized so typing in
+  // the search box is O(list) local work instead of a network round-trip.
+  const searchQuery = search.trim().toLowerCase();
+  const displayServices = useMemo(() => {
+    if (!searchQuery) return services;
+    return services.filter(
+      (svc) =>
+        svc.name.toLowerCase().includes(searchQuery) ||
+        svc.slug.toLowerCase().includes(searchQuery) ||
+        svc.ownerName.toLowerCase().includes(searchQuery)
+    );
+  }, [services, searchQuery]);
+
+  const displaySummary = useMemo<CatalogSummary>(() => {
+    if (!searchQuery) return summary;
+    // Server-side summary counts are global (tier-agnostic); mirror that from
+    // the full in-memory list so search never distorts the tab counts.
+    const source = allServices.length > 0 ? allServices : services;
+    return {
+      totalServices: source.length,
+      criticalCount: source.filter((svc) => svc.tier === 'critical').length,
+      missingRunbooksCount: source.filter((svc) => !svc.runbookUrl).length,
+      recentChangeChecksCount: summary.recentChangeChecksCount,
+    };
+  }, [services, allServices, summary, searchQuery]);
+
+  const handleCatalogChanged = useCallback((change: CatalogChange) => {
+    if (change.type === 'create') {
+      const record = change.service;
+      setAllServices((prev) =>
+        prev.some((svc) => svc._id === record._id) ? prev : [...prev, record]
+      );
+      setServices((prev) =>
+        prev.some((svc) => svc._id === record._id) ? prev : [...prev, record]
+      );
+    } else if (change.type === 'delete-service') {
+      setAllServices((prev) => prev.filter((svc) => svc._id !== change.id));
+      setServices((prev) => prev.filter((svc) => svc._id !== change.id));
+      setAllDependencies((prev) =>
+        prev.filter((dep) => dep.fromServiceId !== change.id && dep.toServiceId !== change.id)
+      );
+      if (selectedServiceId === change.id) {
+        navigate('/');
+      }
+    } else if (change.type === 'delete-dependency') {
+      setAllDependencies((prev) => prev.filter((dep) => dep._id !== change.dependencyId));
+    } else if (change.type === 'create-dependency') {
+      const record = change.dependency;
+      setAllDependencies((prev) =>
+        prev.some((dep) => dep._id === record._id) ? prev : [...prev, record]
+      );
+    }
+    // 'create-change-check' only affects summary counts, so in-memory service
+    // state is untouched. The live refetch below updates the counts.
+    refreshAll();
+  }, [navigate, refreshAll, selectedServiceId]);
+
   const handleInspectFrom3D = useCallback(
     (serviceId: string) => navigate(`/services/${serviceId}`),
     [navigate]
@@ -177,7 +238,11 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-white text-gray-900 flex flex-col">
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-gray-200">
+      <header
+        className={`sticky top-0 z-30 border-b border-gray-200 ${
+          show3D ? 'bg-white' : 'bg-white/95 backdrop-blur-xs'
+        }`}
+      >
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-12 flex items-center justify-between gap-3 sm:gap-8">
           <button
             type="button"
@@ -339,12 +404,20 @@ export default function App() {
       {show3D ? (
         <main className="flex-1 w-full h-[calc(100vh-3rem)] overflow-hidden bg-[#f8fafc]">
           {graphLoaded ? (
-            <BlastRadius3D
-              nodes={graphNodes}
-              edges={graphEdges}
-              onInspectService={graphNodes ? handleInspectFrom3D : undefined}
-              className="h-[calc(100vh-3rem)] w-full"
-            />
+            <Suspense
+              fallback={
+                <div className="w-full h-full flex items-center justify-center text-xs text-slate-500">
+                  Loading 3D dependency graph...
+                </div>
+              }
+            >
+              <BlastRadius3D
+                nodes={graphNodes}
+                edges={graphEdges}
+                onInspectService={graphNodes ? handleInspectFrom3D : undefined}
+                className="h-[calc(100vh-3rem)] w-full"
+              />
+            </Suspense>
           ) : (
             <div className="w-full h-full flex items-center justify-center text-xs text-slate-500">
               Loading 3D dependency graph...
@@ -405,12 +478,12 @@ export default function App() {
               setLinkDefaultFromId(fromId);
               setLinkOpen(true);
             }}
-            onCatalogChanged={refreshAll}
+            onCatalogChanged={handleCatalogChanged}
           />
         ) : (
           <CatalogView
-            services={services}
-            summary={summary}
+            services={displayServices}
+            summary={displaySummary}
             loading={loading}
             search={search}
             onSearchChange={setSearch}
@@ -430,14 +503,18 @@ export default function App() {
       </main>
       )}
 
-      <AddServiceDialog open={addOpen} onClose={() => setAddOpen(false)} onCreated={refreshAll} />
+      <AddServiceDialog
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        onCreated={(service) => handleCatalogChanged({ type: 'create', service })}
+      />
 
       <LinkDependencyDialog
         open={linkOpen}
         onClose={() => setLinkOpen(false)}
         services={allServices}
         defaultFromServiceId={linkDefaultFromId}
-        onLinked={refreshAll}
+        onLinked={(dependency) => handleCatalogChanged({ type: 'create-dependency', dependency })}
       />
 
       <CommandPalette
