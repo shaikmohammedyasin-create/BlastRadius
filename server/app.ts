@@ -7,7 +7,7 @@ import type {
   ServiceTier,
   UpstreamDependencyItem,
 } from '../shared/types.ts';
-import { isDatabaseConnected } from './db.ts';
+import { ensureDBConnected, isDatabaseConnected } from './db.ts';
 import { ChangeCheck, Dependency, Service } from './models.ts';
 import { computeBlastRadius, wouldCreateCycle } from './impact.ts';
 import {
@@ -84,8 +84,14 @@ export function createApp({
     });
   });
 
-  app.use('/api', (_req, _res, next) => {
-    if (!isDatabaseConnected()) {
+  app.use('/api', async (_req, _res, next) => {
+    if (_req.path === '/health') {
+      return next();
+    }
+    try {
+      await ensureDBConnected();
+      return next();
+    } catch {
       return next(
         new AppError(
           503,
@@ -94,7 +100,6 @@ export function createApp({
         )
       );
     }
-    return next();
   });
 
   app.get('/api/services', async (req, res, next) => {

@@ -159,7 +159,17 @@ export function createService(payload: CreateServicePayload): Promise<{ service:
 }
 
 export function deleteService(id: string): Promise<{ deletedId: string }> {
-  return request(`/api/services/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return request<{ deletedId: string }>(`/api/services/${encodeURIComponent(id)}`, { method: 'DELETE' }).then((result) => {
+    // Drop any coalesced catalog GETs so the post-delete refresh issues fresh
+    // requests instead of resolving against pre-delete data.
+    for (const [key, promise] of [...inFlightGets.entries()]) {
+      if (key === '/api/dependencies' || key.startsWith('/api/services')) {
+        inFlightGets.delete(key);
+        void promise.catch(() => {});
+      }
+    }
+    return result;
+  });
 }
 
 export function fetchServiceImpact(id: string, signal?: AbortSignal): Promise<ImpactReport> {

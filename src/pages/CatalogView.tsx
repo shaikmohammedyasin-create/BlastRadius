@@ -103,7 +103,9 @@ export function CatalogView({
             |
           </span>
           <span className="hidden sm:inline font-mono text-[11px] tabular-nums text-gray-500">
-            {summary.recentChangeChecksCount} change checks logged
+            {summary.recentChangeChecksCount === 1
+              ? '1 change check logged'
+              : `${summary.recentChangeChecksCount} change checks logged`}
           </span>
         </div>
 
