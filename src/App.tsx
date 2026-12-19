@@ -34,6 +34,13 @@ function is3DPath(pathname: string): boolean {
   return pathname === '/3d' || pathname === '/3d/';
 }
 
+// The DATABASE_DISCONNECTED banner copy is environment-aware: local dev means
+// "configure MONGODB_URI + seed", a hosted deploy means "the backend is still
+// reconnecting, retry in a moment".
+const isLocalHost = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|hostname\.local)$/i.test(
+  typeof window !== 'undefined' ? window.location.hostname : ''
+);
+
 export default function App() {
   const [selectedServiceId, setSelectedServiceId] = useState<string | null>(() =>
     parseServiceIdFromPath(window.location.pathname)
@@ -280,13 +287,16 @@ export default function App() {
               <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
               <span>
                 {error.message}
-                {error.code === 'DATABASE_DISCONNECTED' && (
-                  <>
-                    {' '}
-                    Set <code className="font-mono font-semibold">MONGODB_URI</code> and run{' '}
-                    <code className="font-mono font-semibold">npm run seed</code>.
-                  </>
-                )}
+                {error.code === 'DATABASE_DISCONNECTED' &&
+                  (isLocalHost ? (
+                    <>
+                      {' '}
+                      Set <code className="font-mono font-semibold">MONGODB_URI</code> and run{' '}
+                      <code className="font-mono font-semibold">npm run seed</code>.
+                    </>
+                  ) : (
+                    <> The backend is reconnecting to the database. Try again in a few seconds.</>
+                  ))}
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">

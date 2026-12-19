@@ -12,13 +12,31 @@ const handler = app as unknown as (req: IncomingMessage, res: ServerResponse) =>
 
 let dbReady: Promise<unknown> | null = null;
 
+// Cold Vercel instances must ride out the Atlas M0 cluster wake-up. Two attempts
+// stay within Vercel's default 10s function budget: 3.8s + 1.2s delay + 3.8s ≈ 8.8s.
+const CONNECT_ATTEMPTS = 2;
+const CONNECT_RETRY_DELAY_MS = 1200;
+const CONNECT_TIMEOUT_MS = 3800;
+
+async function connectWithRetry(): Promise<unknown> {
+  const uri = (process.env.MONGODB_URI || '').trim();
+  if (!uri) {
+    throw new Error('MONGODB_URI is not set.');
+  }
+  for (let attempt = 1; attempt <= CONNECT_ATTEMPTS; attempt++) {
+    try {
+      return await connectDB(uri, { exitOnError: false, serverSelectionTimeoutMS: CONNECT_TIMEOUT_MS });
+    } catch (err) {
+      if (attempt === CONNECT_ATTEMPTS) throw err;
+      await new Promise((resolve) => setTimeout(resolve, CONNECT_RETRY_DELAY_MS));
+    }
+  }
+  throw new Error('Unreachable');
+}
+
 function ensureConnected(): Promise<unknown> {
   if (!dbReady) {
-    const uri = (process.env.MONGODB_URI || '').trim();
-    if (!uri) {
-      return Promise.reject(new Error('MONGODB_URI is not set.'));
-    }
-    dbReady = connectDB(uri, { exitOnError: false }).catch((err) => {
+    dbReady = connectWithRetry().catch((err) => {
       dbReady = null;
       throw err;
     });

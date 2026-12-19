@@ -41,7 +41,18 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+// A 503 DATABASE_DISCONNECTED can mean the Vercel function's Mongo connection is
+// still finishing (cold start + cluster wake). One retry after a short delay
+// turns most flaps into transparent successes.
+const RETRY_DELAY_MS = 1500;
+
+async function performRequest<T>(
+  url: string,
+  options: RequestInit,
+  allowRetry: boolean
+): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, {
@@ -61,25 +72,56 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   }
 
   let payload: unknown = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
+  // Only trust JSON payloads that actually carry a JSON content type, so a
+  // proxied HTML error page can never be misread as an API error body.
+  const isJson = (response.headers.get('content-type') || '').includes('application/json');
+  if (isJson) {
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
   }
 
   if (!response.ok) {
-    const errObj = (
-      payload as { error?: { code?: string; message?: string; details?: ApiErrorDetail[] } }
-    )?.error;
+    const errObj = isJson
+      ? (payload as { error?: { code?: string; message?: string; details?: ApiErrorDetail[] } } |
+          null)?.error
+      : undefined;
+    const code = errObj?.code || 'REQUEST_FAILED';
+
+    if (allowRetry && response.status === 503 && code === 'DATABASE_DISCONNECTED') {
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+      return performRequest<T>(url, options, false);
+    }
+
     throw new ApiError(
       response.status,
-      errObj?.code || 'REQUEST_FAILED',
+      code,
       errObj?.message || `Request failed with status ${response.status}.`,
       errObj?.details || []
     );
   }
 
   return payload as T;
+}
+
+async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  // Coalesce identical in-flight GETs (e.g. two mount effects both calling
+  // fetchServices({}) before either resolves) into a single network request.
+  if (method === 'GET') {
+    const existing = inFlightGets.get(url);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+    const promise = performRequest<T>(url, options, true).finally(() => {
+      inFlightGets.delete(url);
+    });
+    inFlightGets.set(url, promise);
+    return promise;
+  }
+  return performRequest<T>(url, options, false);
 }
 
 export interface ServiceFilters {

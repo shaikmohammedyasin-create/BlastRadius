@@ -34,7 +34,14 @@ export function loadEnv({ exitOnMissingMongo = true } = {}): EnvConfig {
   };
 }
 
-export async function connectDB(uri: string, { exitOnError = true } = {}): Promise<Connection> {
+export interface ConnectOptions {
+  exitOnError?: boolean;
+  /** Mongoose serverSelectionTimeoutMS. Default 5000ms. */
+  serverSelectionTimeoutMS?: number;
+}
+
+export async function connectDB(uri: string, options: ConnectOptions = {}): Promise<Connection> {
+  const { exitOnError = true, serverSelectionTimeoutMS = 5000 } = options;
   if (!uri || !uri.trim()) {
     const message = '[BlastRadius] FATAL: MONGODB_URI is missing. Refusing to start without MongoDB.';
     console.error(message);
@@ -43,7 +50,7 @@ export async function connectDB(uri: string, { exitOnError = true } = {}): Promi
   }
 
   try {
-    await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
+    await mongoose.connect(uri, { serverSelectionTimeoutMS });
     return mongoose.connection;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
