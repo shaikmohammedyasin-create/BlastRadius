@@ -44,7 +44,7 @@ export function CatalogView({
       {/* Unified Linear/GitHub toolbar strip */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 py-3 border-b border-gray-200">
         <div className="flex flex-wrap items-center gap-5 text-xs">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-4">
             {TIER_TABS.map((tab) => {
               const active = !missingRunbook && tier === tab.value;
               const count =
